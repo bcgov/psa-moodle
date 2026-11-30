@@ -66,8 +66,12 @@ FROM docker.io/library/php:8.3.37-fpm-bookworm@sha256:ad13a726ec26a35fef5a1a0e00
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# OS deps for the PHP extensions we install below.
-RUN apt-get update && apt-get install --no-install-recommends -y \
+# OS deps for the PHP extensions we install below. `upgrade` first: the pinned base image's own packages (its compiler
+# toolchain included) are otherwise frozen at the digest, so a rebuild never picks up Debian security fixes and the
+# image scan keeps failing (2026-11-28: linux-libc-dev, CVE-2026-99362). Same in Containerfile.cron.
+RUN apt-get update \
+ && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade \
+ && apt-get install --no-install-recommends -y \
       libfreetype-dev libjpeg62-turbo-dev libpng-dev libwebp-dev \
       libzip-dev libxml2-dev libxslt-dev libldap-dev \
       libonig-dev libicu-dev libpq-dev libfcgi-bin \
