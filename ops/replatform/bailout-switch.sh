@@ -13,7 +13,8 @@
 # 2. DB_NAME=moodle_bailout on every env consumer in db-consumers.md (php, cron, pod-health-monitor); wait for php.
 # 3. Prove each consumer: which-db.php in every php pod; cron (at 0) through a probe pod from its own template; the
 #    health monitor's template. A consumer with no evidence fails the handover.
-# 4. Retarget the database backup (moodle-db-backup-storage-config) to moodle_bailout and restart it.
+# 4. Retarget the database backup (moodle-db-backup-storage-config) to moodle_bailout: exactly one target line, read
+#    back, the backup restarted and its rollout complete, and the target seen inside the running pod (V1503).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NS=${1:?namespace}
@@ -75,10 +76,33 @@ fi
 
 step "4. retarget the database backup ($BACKUP_CM) and restart it"
 if [ "$APPLY" -eq 1 ]; then
-  oc get configmap "$BACKUP_CM" -n "$NS" -o json \
-    | jq '.data["backup-file"] |= sub("/moodle\n"; "/moodle_bailout\n")' | oc replace -f -
-  oc get configmap "$BACKUP_CM" -n "$NS" -o jsonpath='{.data.backup-file}' | head -1 | sed 's/^/   backup target: /'
+  # Exactly one `mariadb=...:<port>/moodle` target line, changed and read back, then seen inside the restarted pod: the
+  # substitution used to succeed silently when it matched nothing (review V1503).
+  undo="undo with: RETURN_ID=$RETURN_ID TARGET=$TARGET bailout-unswitch.sh $NS --apply (or legacy-cleanup.sh)"
+  cm=$(oc get configmap "$BACKUP_CM" -n "$NS" -o json)
+  count() { jq -r --arg re "$1" '(.data["backup-file"] // "") | split("\n") | map(select(test($re))) | length' <<< "$cm"; }
+  nm=$(count '^mariadb=[^ ]*/moodle$'); nb=$(count '^mariadb=[^ ]*/moodle_bailout$')
+  if [ "$nm" = 1 ] && [ "$nb" = 0 ]; then
+    # resourceVersion is kept, so the replace fails if the ConfigMap changed since it was read
+    jq '.data["backup-file"] |= (split("\n") | map(if test("^mariadb=[^ ]*/moodle$") then sub("/moodle$"; "/moodle_bailout") else . end) | join("\n"))' \
+      <<< "$cm" | oc replace -f -
+  elif [ "$nm" = 0 ] && [ "$nb" = 1 ]; then
+    echo "   already retargeted (a switch that stopped after this point); restarting and proving it"
+  else
+    echo "HANDOVER NOT PROVEN: $BACKUP_CM needs exactly one 'mariadb=...' target line (on moodle: $nm, on moodle_bailout: $nb); $undo" >&2; exit 1
+  fi
+  got=$(oc get configmap "$BACKUP_CM" -n "$NS" -o json | jq -r '.data["backup-file"] // ""')
+  if ! grep -qE '^mariadb=[^ ]*/moodle_bailout$' <<< "$got" || grep -qE '^mariadb=[^ ]*/moodle$' <<< "$got"; then
+    echo "HANDOVER NOT PROVEN: the backup target did not read back as moodle_bailout; $undo" >&2; exit 1
+  fi
+  echo "   backup target: $(grep -E '^mariadb=' <<< "$got")"
   oc rollout restart -n "$NS" deploy/moodle-db-backup-storage
+  oc rollout status -n "$NS" deploy/moodle-db-backup-storage --timeout=300s
+  rg_wait_no_terminating "$NS" || { echo "HANDOVER NOT PROVEN: pods still terminating; $undo" >&2; exit 1; }
+  seen=$(rg_mounted_list "$NS") || { echo "HANDOVER NOT PROVEN: the running backup's target can't be read; $undo" >&2; exit 1; }
+  [ -n "$seen" ] && ! grep -q $'\tno$' <<< "$seen" \
+    || { echo "HANDOVER NOT PROVEN: the running backup doesn't read moodle_bailout ($(tr '\t\n' ': ' <<< "$seen")); $undo" >&2; exit 1; }
+  echo "   the running backup reads moodle_bailout"
   rg_event "handover-proven attempt=$att"
 else
   echo "   backup-file: mariadb=mariadb-galera:3306/moodle -> /moodle_bailout; oc rollout restart deploy/moodle-db-backup-storage"

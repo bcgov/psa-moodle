@@ -177,7 +177,13 @@ rg_consumers() {  # <namespace>: prints one line per object that names the datab
   jq -r --arg db "$RG_DB" '.items[] | select([(.data // {})[] | tostring | contains($db)] | any) | "ConfigMap/\(.metadata.name)"' <<< "$cms"
 }
 
-rg_mounted_configs() {  # <namespace>: running pods' view of each database-selecting ConfigMap, read inside the pod
+rg_mounted_configs() {  # <namespace>: the running pods whose mounted database configuration names the database
+  local l
+  l=$(rg_mounted_list "$1") || return 1
+  awk -F'\t' '$2 == "yes" {print $1}' <<< "$l"
+}
+rg_mounted_list() {  # <namespace>: "Pod/<name>:<path><TAB>yes|no" (names the database?) for every running pod's mount of a
+  # database-selecting ConfigMap (db-consumers.md), read inside the pod; 1 if a read fails
   local ns=$1 mounts pod c path out
   mounts=$(oc get pods -n "$ns" -o json | jq -r --arg cms " $RG_DB_CONFIGMAPS " '.items[]
     | select(.status.phase == "Running" and .metadata.deletionTimestamp == null)
@@ -187,7 +193,7 @@ rg_mounted_configs() {  # <namespace>: running pods' view of each database-selec
   while IFS=$'\t' read -r pod c path; do
     [ -n "$pod" ] || continue
     out=$(oc exec -n "$ns" "$pod" -c "$c" -- sh -c 'if [ -d "$1" ]; then cat "$1"/*; else cat "$1"; fi' sh "$path") || return 1
-    if grep -q "$RG_DB" <<< "$out"; then echo "Pod/$pod:$path"; fi
+    if grep -q "$RG_DB" <<< "$out"; then printf 'Pod/%s:%s\tyes\n' "$pod" "$path"; else printf 'Pod/%s:%s\tno\n' "$pod" "$path"; fi
   done <<< "$mounts"
 }
 

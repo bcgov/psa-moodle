@@ -12,14 +12,14 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d "${RG_TEST_DIR:-${TMPDIR:-/tmp}}/rg-test.XXXXXX")   # RG_TEST_DIR: where to work (default TMPDIR)
 C="rg-guard-test-$$"
-cleanup() { podman rm -f "$C" >/dev/null 2>&1 || true; rm -rf "$W"; }
+cleanup() { podman rm -f "$C" >/dev/null 2>&1 || true; chmod -R u+w "$W" 2>/dev/null || true; rm -rf "$W"; }
 trap cleanup EXIT
 REAL_HOME=$HOME; REAL_PODMAN=$(command -v podman)
 mkdir -p "$W/bin"
 # The scripts find private files under $HOME, so HOME is sandboxed; podman keeps its machine connection under the real one.
 printf '#!/bin/sh\nHOME=%q exec %q "$@"\n' "$REAL_HOME" "$REAL_PODMAN" > "$W/bin/podman"; chmod 755 "$W/bin/podman"
 export HOME="$W/home" KUBECONFIG=/dev/null FAKE_OC="$W/oc" PATH="$W/bin:$PATH"
-export RG_TERMINATING_WAIT=5 RG_IMPORT_WAIT=5 RP_LOCAL_PASS_FILE="$W/root.pass" TARGET="local:$C"
+export RG_TERMINATING_WAIT=5 RG_IMPORT_WAIT=5 PROVE_WAIT=5 RP_LOCAL_PASS_FILE="$W/root.pass" TARGET="local:$C"
 NS=950003-dev
 P="$HOME/Moodle/private-backups"
 R="$P/returns"
@@ -28,90 +28,7 @@ G="$HERE/return-guard.sh"; IMP="$HERE/bailout-import.sh"; CLEAN="$HERE/legacy-cl
 mkdir -p "$P" "$W/bin" "$FAKE_OC/files"
 
 # --- the fake oc -------------------------------------------------------------------------------------------------------
-cat > "$W/bin/oc" <<'FAKE'
-#!/usr/bin/env bash
-# Fake oc for test-return-guard.sh: serves $FAKE_OC/objects.json. Mutations other than a permitted annotate fail.
-set -euo pipefail
-D=${FAKE_OC:?}
-printf 'oc %s\n' "$*" >> "$D/calls.log"
-kindof() {
-  case "$1" in
-    deploy|deployment|deployments) echo Deployment ;; sts|statefulset|statefulsets) echo StatefulSet ;;
-    ds|daemonset|daemonsets) echo DaemonSet ;; rs|replicaset|replicasets) echo ReplicaSet ;;
-    rc|replicationcontroller|replicationcontrollers) echo ReplicationController ;;
-    cronjob|cronjobs) echo CronJob ;; job|jobs) echo Job ;; pod|pods) echo Pod ;;
-    svc|service|services) echo Service ;; route|routes) echo Route ;;
-    cm|configmap|configmaps) echo ConfigMap ;; secret|secrets) echo Secret ;;
-    dc|deploymentconfig|deploymentconfigs) echo DeploymentConfig ;;
-    *) echo "fake oc: unknown kind $1" >&2; exit 2 ;;
-  esac
-}
-verb=${1:-}; shift || true
-case "$verb" in
-  whoami) if [ "${1:-}" = --show-server ]; then cat "$D/server"; else echo tester; fi ;;
-  api-resources) if [ -f "$D/dc-api" ]; then echo deploymentconfigs.apps.openshift.io; fi ;;
-  get)
-    kinds=$1; shift; name=""; out=""; sel=""; fsel=""
-    if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then name=$1; shift; fi
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        -o) out=$2; shift 2 ;; -l) sel=$2; shift 2 ;; -n) shift 2 ;;
-        --field-selector=*) fsel=${1#--field-selector=}; shift ;;
-        *) shift ;;
-      esac
-    done
-    ks="[]"
-    for k in ${kinds//,/ }; do
-      kk=$(kindof "$k")
-      if [ -f "$D/fail-get-$kk" ]; then echo "error: injected failure reading $kk" >&2; exit 1; fi
-      ks=$(jq -c --arg k "$kk" '. + [$k]' <<< "$ks")
-    done
-    items=$(jq -c --argjson ks "$ks" --arg name "$name" --arg sel "$sel" --arg fsel "$fsel" '
-      def lab($s): if $s == "" then true else (.metadata.labels // {}) as $l
-        | ($s | split(",") | all(split("=") as [$a, $b] | $l[$a] == $b)) end;
-      def pha($f): if $f == "" then true else ($f | split("=")) as [$a, $b] | (if $a == "status.phase" then .status.phase == $b else true end) end;
-      [.items[] | select(.kind as $k | $ks | index($k) != null) | select($name == "" or .metadata.name == $name)
-       | select(lab($sel)) | select(pha($fsel))]' "$D/objects.json")
-    if [ -n "$name" ] && [ "$(jq length <<< "$items")" = 0 ]; then
-      echo "Error from server (NotFound): $(jq -r '.[0] | ascii_downcase' <<< "$ks")s \"$name\" not found" >&2; exit 1
-    fi
-    case "$out" in
-      json) if [ -n "$name" ]; then jq '.[0]' <<< "$items"; else jq '{apiVersion: "v1", kind: "List", items: .}' <<< "$items"; fi ;;
-      name) jq -r '.[] | "\(.kind | ascii_downcase)/\(.metadata.name)"' <<< "$items" ;;
-      "") jq -r '.[] | .metadata.name' <<< "$items" ;;
-      'jsonpath={.spec.replicas}') jq -r '.[0].spec.replicas // empty' <<< "$items" ;;
-      'jsonpath={.items[0].metadata.name}') jq -r '.[0].metadata.name // empty' <<< "$items" ;;
-      'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.to.name}{" "}{range .spec.alternateBackends[*]}{.name}{" "}{end}{"\n"}{end}')
-        jq -r '.[] | "\(.metadata.name)\t\(.spec.to.name) \([(.spec.alternateBackends // [])[] | .name + " "] | join(""))"' <<< "$items" ;;
-      'jsonpath={.metadata.annotations.haproxy\.router\.openshift\.io/ip_whitelist}')
-        jq -r '.[0].metadata.annotations["haproxy.router.openshift.io/ip_whitelist"] // empty' <<< "$items" ;;
-      *) echo "fake oc: unsupported output '$out'" >&2; exit 2 ;;
-    esac ;;
-  exec)
-    if [ -f "$D/fail-exec" ]; then echo "error: injected exec failure" >&2; exit 1; fi
-    pod=""
-    while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in -n|-c) shift 2 ;; -i) shift ;; *) pod=$1; shift ;; esac; done
-    shift
-    case "$*" in
-      "test -f /var/www/moodledata/climaintenance.html") [ -f "$D/maintenance" ] ;;
-      "php /var/www/html/admin/cli/maintenance.php --enable") touch "$D/maintenance" ;;
-      "sh -c "*) f="$D/files/$pod$(tr '/' '_' <<< "${!#}")"; [ -f "$f" ] && cat "$f" ;;
-      *) echo "fake oc: unsupported exec in $pod: $*" >&2; exit 2 ;;
-    esac ;;
-  annotate)
-    [ -f "$D/allow-annotate" ] || { echo "fake oc: annotate not permitted in this case" >&2; exit 3; }
-    name=$2; shift 2; kv=""
-    while [ $# -gt 0 ]; do case "$1" in -n) shift 2 ;; --overwrite) shift ;; *) kv=$1; shift ;; esac; done
-    if [ "${kv%-}" != "$kv" ] && [ "${kv#*=}" = "$kv" ]; then
-      jq --arg n "$name" --arg k "${kv%-}" '(.items[] | select(.kind == "Route" and .metadata.name == $n) | .metadata.annotations) |= del(.[$k])' "$D/objects.json" > "$D/o.tmp"
-    else
-      jq --arg n "$name" --arg k "${kv%%=*}" --arg v "${kv#*=}" '(.items[] | select(.kind == "Route" and .metadata.name == $n) | .metadata.annotations[$k]) = $v' "$D/objects.json" > "$D/o.tmp"
-    fi
-    mv "$D/o.tmp" "$D/objects.json" ;;
-  *) echo "fake oc: '$verb' is not permitted in these tests" >&2; exit 3 ;;
-esac
-FAKE
-chmod 755 "$W/bin/oc"
+cp "$HERE/test-fake-oc.sh" "$W/bin/oc"; chmod 755 "$W/bin/oc"
 echo "https://api.test.example:6443" > "$FAKE_OC/server"
 
 # --- fixtures: a fenced, drained legacy namespace -------------------------------------------------------------------
@@ -119,7 +36,7 @@ base_objects() {
   jq -n '
   def sref: {name: "DB_NAME", valueFrom: {secretKeyRef: {name: "moodle-secrets", key: "database-name"}}};
   def dep($n; $r; $labels; $spec): {kind: "Deployment", metadata: {name: $n, labels: {}},
-    spec: {replicas: $r, selector: {matchLabels: $labels}, template: {metadata: {labels: $labels}, spec: $spec}}};
+    spec: {replicas: $r, selector: {matchLabels: $labels}, template: {metadata: {labels: $labels}, spec: $spec}}, status: {readyReplicas: $r}};
   def backupspec: {volumes: [{name: "config-vol", configMap: {name: "moodle-db-backup-storage-config"}}],
     containers: [{name: "backup-storage", volumeMounts: [{name: "config-vol", mountPath: "/conf/backup.conf", subPath: "backup-file"}]}]};
   {kind: "List", items: [
@@ -134,6 +51,7 @@ base_objects() {
       template: {spec: {containers: [{name: "php", env: [{name: "DB_NAME", value: "moodle_bailout"}]}]}}}, status: {replicas: 0}},
     {kind: "Job", metadata: {name: "finished-job"}, spec: {template: {spec: {containers: [{name: "x", args: ["moodle_bailout"]}]}}},
       status: {conditions: [{type: "Complete", status: "True"}]}},
+    {kind: "CronJob", metadata: {name: "legacy-cleanup-job", labels: {}}, spec: {suspend: false, jobTemplate: {spec: {template: {spec: {containers: [{name: "x"}]}}}}}},
     {kind: "Secret", metadata: {name: "moodle-secrets"}, data: {"database-name": "bW9vZGxl", "database-user": "bW9vZGxl", "database-password": "c2VjcmV0"}},
     {kind: "ConfigMap", metadata: {name: "moodle-db-backup-storage-config"}, data: {"backup-file": "mariadb=mariadb-galera:3306/moodle\n0 1 * * * default ./backup.sh -s\n"}},
     {kind: "Service", metadata: {name: "web"}, spec: {selector: {deployment: "web"}}},
@@ -144,8 +62,9 @@ base_objects() {
 }
 reset_fixture() {
   base_objects > "$FAKE_OC/objects.json"
-  rm -f "$FAKE_OC"/fail-* "$FAKE_OC/dc-api" "$FAKE_OC/allow-annotate"
-  touch "$FAKE_OC/maintenance"
+  rm -f "$FAKE_OC"/fail-* "$FAKE_OC"/stuck-rollout-* "$FAKE_OC/dc-api" "$FAKE_OC/allow-annotate" "$FAKE_OC/stale-backup-mount" \
+    "$FAKE_OC/noop-patch" "$FAKE_OC/noop-maintenance"
+  touch "$FAKE_OC/maintenance"; echo 0 > "$FAKE_OC/maintenance_enabled"
   printf 'mariadb=mariadb-galera:3306/moodle\n0 1 * * * default ./backup.sh -s\n' > "$FAKE_OC/files/backup-1_conf_backup.conf"
 }
 mod() { jq "$1" "$FAKE_OC/objects.json" > "$FAKE_OC/o.tmp" && mv "$FAKE_OC/o.tmp" "$FAKE_OC/objects.json"; }
@@ -233,6 +152,7 @@ db_is present
 
 # --- abort: every refusal leaves the database in place --------------------------------------------------------------------
 echo "== --abort refusals"
+MARK=$(wc -l < "$FAKE_OC/calls.log")
 good=$(tag)
 admin_sql -e "ALTER DATABASE moodle_bailout COMMENT 'psa-return id=$RETURN_ID attempt=1 nonce=0000000000000000 state=loaded'"
 expect fail "S2 abort: a tag from another attempt (stale journal) is refused" "$IMP" --abort
@@ -304,6 +224,8 @@ expect fail "rg_drop: refuses when the tag differs at the moment of the drop" ba
   '. "$1/rp-mariadb-target.sh"; . "$1/return-guard.sh"; rg_drop "psa-return id=x attempt=1 nonce=0000000000000000 state=loaded"' sh "$HERE"
 says "return_database_tag_changed"
 db_is present
+if tail -n +"$((MARK + 1))" "$FAKE_OC/calls.log" | grep -qE '^oc (set|patch|scale|replace|create|delete|rollout|apply|annotate)'; then
+  bad=$((bad + 1)); echo "FAIL    ...a refused abort changed the cluster"; else ok=$((ok + 1)); echo "ok      ...the refused aborts changed nothing in the cluster"; fi
 
 echo "== --abort"
 expect pass "abort: this attempt's unused database is dropped (old revisions and finished Jobs don't count)" "$IMP" --abort
@@ -320,8 +242,10 @@ admin_sql -e "ALTER DATABASE moodle_bailout COMMENT 'psa-return id=$RETURN_ID at
 expect fail "switch: refuses a database that isn't this return's latest import" "$SWITCH" "$NS"
 says "is not this return's latest import"
 admin_sql -e "ALTER DATABASE moodle_bailout COMMENT '$good'"
-expect fail "switch --apply stops part-way here (no cluster), after tagging and granting" "$SWITCH" "$NS" --apply
-says "fake oc: unsupported exec"
+touch "$FAKE_OC/fail-rollout-php"
+expect fail "switch --apply stops part-way (php's rollout fails), after tagging, granting and switching env" "$SWITCH" "$NS" --apply
+says "exceeded its progress deadline"
+rm -f "$FAKE_OC/fail-rollout-php"
 [[ "$(tag)" == *"state=handover" ]] && journal | grep -q handover-started && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...handover not recorded before the grant: $(tag)"; }
 expect fail "abort: a handed-over database is refused" "$IMP" --abort
 says "handed over"
@@ -362,7 +286,9 @@ RETURN_ID=$(tail -1 "$W/out.log")
 expect pass "import (return 2)" "$IMP" "$W/return.sql.gz"
 expect fail "commit: refused before a handover" "$G" commit
 says "the commit follows a proven handover"
+touch "$FAKE_OC/fail-rollout-php"
 expect fail "switch --apply (stops part-way, as before)" "$SWITCH" "$NS" --apply
+rm -f "$FAKE_OC/fail-rollout-php"
 expect fail "commit: refused without a proven handover" "$G" commit
 says "the journal has no proven handover"
 printf '%s handover-proven attempt=1\n' "$(date -u +%FT%TZ)" >> "$R/$RETURN_ID/events.log"
@@ -412,8 +338,92 @@ says "malformed RETURN_ID"
 expect fail "binding: an unknown RETURN_ID" env RETURN_ID=950003-dev-20990101T000000Z-abcd "$G" status
 says "no record of return"
 
+# --- V1503: the switch, the switch back and state-restore stop on errors and prove their result ---------------------
+echo "== V1503: switch, switch back, state restore (return 3)"
+admin_sql -e "DROP DATABASE moodle_bailout; REVOKE ALL PRIVILEGES ON moodle_bailout.* FROM 'moodle'@'%'"   # return 2's, retired by hand
+reset_fixture
+"$HERE/state-capture.sh" "$NS" v1503-t > "$W/out.log" 2>&1 && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL  state-capture of the fixture"; tail "$W/out.log"; }
+expect pass "new: return 3 (capture v1503-t)" "$G" new "$NS" v1503-t "$FROZEN"
+RETURN_ID=$(tail -1 "$W/out.log")
+expect pass "import (return 3)" "$IMP" "$W/return.sql.gz"
+grants() { admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = '''moodle''@''%''' AND TABLE_SCHEMA = 'moodle_bailout'"; }
+kept() { if [ "$(grants)" != 0 ]; then ok=$((ok + 1)); echo "ok      ...the grant stays"; else bad=$((bad + 1)); echo "FAIL    ...the grant was revoked"; fi; }
+mod '(.items[] | select(.kind == "ConfigMap") | .data["backup-file"]) = "mariadb=mariadb-galera:3306/moodle_prod\n0 1 * * * default ./backup.sh -s\n"'
+expect fail "SW1 switch: no '/moodle' target line in the backup's ConfigMap stops it (no silent no-op)" "$SWITCH" "$NS" --apply
+says "needs exactly one 'mariadb=...' target line"
+mod '(.items[] | select(.kind == "ConfigMap") | .data["backup-file"]) = "mariadb=mariadb-galera:3306/moodle\n0 1 * * * default ./backup.sh -s\n"'
+touch "$FAKE_OC/stale-backup-mount"
+expect fail "SW2 switch: the restarted backup still reads moodle (stale mount) stops it" "$SWITCH" "$NS" --apply
+says "the running backup doesn't read moodle_bailout"
+rm -f "$FAKE_OC/stale-backup-mount"
+expect pass "SW3 switch: run again, it finds the target already retargeted, restarts, sees it in the pod" "$SWITCH" "$NS" --apply
+says "already retargeted"
+says "the running backup reads moodle_bailout"
+journal | grep -q 'handover-proven attempt=1' && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...no handover-proven"; }
+
+export CAPTURE=v1503-t
+expect pass "U1 unswitch (dry run): differences are the documented status, nothing changed" "$HERE/bailout-unswitch.sh" "$NS"
+says "dry run, nothing changed"
+touch "$FAKE_OC/fail-get-ConfigMap"
+expect fail "U2 unswitch (dry run): a failed read is not swallowed" "$HERE/bailout-unswitch.sh" "$NS"
+says "the comparison itself failed"
+rm -f "$FAKE_OC/fail-get-ConfigMap"; touch "$FAKE_OC/fail-patch-ConfigMap"
+expect fail "U3 unswitch: the ConfigMap's patch fails" "$HERE/bailout-unswitch.sh" "$NS" --apply
+says "NOT UNSWITCHED"
+kept
+rm -f "$FAKE_OC/fail-patch-ConfigMap"; touch "$FAKE_OC/noop-patch"
+expect fail "U4 unswitch: a patch that is accepted but doesn't take fails the post-apply comparison" "$HERE/bailout-unswitch.sh" "$NS" --apply
+says "POST-APPLY COMPARISON FAILED"
+kept
+rm -f "$FAKE_OC/noop-patch"; touch "$FAKE_OC/stale-backup-mount"
+expect fail "U5 unswitch: the restarted backup still reads moodle_bailout" "$HERE/bailout-unswitch.sh" "$NS" --apply
+says "the running backup still reads"
+kept
+rm -f "$FAKE_OC/stale-backup-mount"
+mod '.items += [{kind: "Deployment", metadata: {name: "reporting", labels: {}}, spec: {replicas: 0, selector: {matchLabels: {app: "reporting"}},
+     template: {metadata: {labels: {app: "reporting"}}, spec: {containers: [{name: "r", env: [{name: "DB_NAME", value: "moodle_bailout"}]}]}}}}]'
+expect fail "U6 unswitch: a consumer the capture doesn't cover still names it" "$HERE/bailout-unswitch.sh" "$NS" --apply
+says "Deployment/reporting"
+kept
+mod 'del(.items[] | select(.kind == "Deployment" and .metadata.name == "reporting"))
+     | .items += [{kind: "Pod", metadata: {name: "php-old", labels: {deployment: "php"}, deletionTimestamp: "2026-11-30T00:00:00Z"},
+                   spec: {containers: [{name: "php", env: [{name: "DB_NAME", value: "moodle_bailout"}]}]}, status: {phase: "Running"}}]'
+expect fail "U7 unswitch: a php pod still terminating (PROVE_WAIT)" "$HERE/bailout-unswitch.sh" "$NS" --apply
+says "still terminating"
+kept
+mod 'del(.items[] | select(.kind == "Pod" and .metadata.name == "php-old"))'
+expect pass "U8 unswitch: restored, compared, rolled out, every consumer proven, then the grant revoked" "$HERE/bailout-unswitch.sh" "$NS" --apply
+says "unswitched and proven"
+if [ "$(grants)" = 0 ]; then ok=$((ok + 1)); else bad=$((bad + 1)); echo "FAIL    ...the grant is still there"; fi
+unset CAPTURE
+
+route_to() { jq -r '.items[] | select(.kind == "Route" and .metadata.name == "moodle") | .spec.to.name' "$FAKE_OC/objects.json"; }
+mod '(.items[] | select(.kind == "Route") | .spec.to.name) = "web"'; rm -f "$FAKE_OC/maintenance"
+"$HERE/state-capture.sh" "$NS" v1503-open > "$W/out.log" 2>&1 && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL  state-capture (open)"; tail "$W/out.log"; }
+mod '(.items[] | select(.kind == "Route") | .spec.to.name) = "maintenance-message"'; touch "$FAKE_OC/maintenance"
+mod '(.items[] | select(.kind == "Deployment" and .metadata.name == "php") | .status) = {}'
+expect fail "SR1 restore --apply: maintenance can't be restored (php not ready), so it stops before Routes" \
+  env RESTORE_SCOPE=maintenance,routes "$HERE/state-restore.sh" "$NS" v1503-open --apply
+says "Cron and Routes were NOT restored"
+[ "$(route_to)" = maintenance-message ] && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...the Route moved: $(route_to)"; }
+mod '(.items[] | select(.kind == "Deployment" and .metadata.name == "php") | .status) = {readyReplicas: 1}'
+touch "$FAKE_OC/noop-maintenance"
+expect fail "SR2 restore --apply: maintenance doesn't read back as captured, so it stops before Routes" \
+  env RESTORE_SCOPE=maintenance,routes "$HERE/state-restore.sh" "$NS" v1503-open --apply
+says "reads back as file=true"
+[ "$(route_to)" = maintenance-message ] && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...the Route moved: $(route_to)"; }
+rm -f "$FAKE_OC/noop-maintenance"; touch "$FAKE_OC/fail-get-Route"
+expect fail "SR3 restore --apply: a Route that can't be read is an error, not 'missing'" env RESTORE_SCOPE=routes "$HERE/state-restore.sh" "$NS" v1503-open --apply
+says "Route/moodle could not be read"
+rm -f "$FAKE_OC/fail-get-Route"; touch "$FAKE_OC/fail-get-CronJob"
+expect fail "SR4 restore (dry run): a CronJob that can't be read is an error" env RESTORE_SCOPE=cronjobs "$HERE/state-restore.sh" "$NS" v1503-open
+says "CronJob/legacy-cleanup-job could not be read"
+rm -f "$FAKE_OC/fail-get-CronJob"
+expect pass "SR5 restore --apply: maintenance restored and read back, Routes last, then compared again" \
+  env RESTORE_SCOPE=maintenance,routes "$HERE/state-restore.sh" "$NS" v1503-open --apply
+says "restored: matches capture"
+[ "$(route_to)" = web ] && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...the Route wasn't restored: $(route_to)"; }
+
 echo
-grep -qE '^oc (set|patch|scale|replace|create|delete|rollout|debug|apply)' "$FAKE_OC/calls.log" \
-  && { bad=$((bad + 1)); echo "FAIL  a mutating oc call was attempted:"; grep -E '^oc (set|patch|scale|replace|create|delete|rollout|debug|apply)' "$FAKE_OC/calls.log" | head; }
 echo "passed $ok, failed $bad"
 [ "$bad" -eq 0 ]

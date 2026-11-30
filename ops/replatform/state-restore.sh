@@ -4,7 +4,11 @@
 #   state-restore.sh <namespace> <name> [<helm release of the new stack>] [--apply]
 #
 # Without --apply it is a dry run: it compares the capture with the cluster and prints each difference and the command
-# that would fix it. With --apply it runs those commands. Every change needs its own approval (CLAUDE.md).
+# that would fix it. With --apply it runs those commands, then compares again and fails unless the namespace now matches
+# the capture. Every change needs its own approval (CLAUDE.md).
+# Exit status: 0 matches (or restored and matching); 3 dry run with differences; anything else is a failure. A read or
+# apply error stops it (only NotFound counts as missing), and with --apply, php not rolling out or maintenance not
+# restorable and read back stops it BEFORE cron and Routes (review V1503).
 #
 # Restored: legacy Deployment/StatefulSet replicas; each legacy container's env array (DB_NAME, MANUAL_MODE) when it
 # differs; legacy CronJob suspend flags; every Route captured (whole object: backend, alternates, annotations, TLS);
@@ -113,20 +117,27 @@ fi
 # 2. Replicas, except cron workers.
 in_scope replicas && replicas_step other
 
-# 3. Wait for legacy php before touching maintenance (apply only).
-if [ "$APPLY" -eq 1 ] && in_scope maintenance && in_scope replicas; then oc rollout status deploy/php -n "$NS" --timeout=10m || true; fi
+# 3. Wait for legacy php before touching maintenance (apply only). From here on, anything unresolved stops the restore
+# BEFORE cron and Routes, so nothing reopens on a state that isn't the captured one (review V1503).
+stop_before_ingress() { echo "STOP: $1. Cron and Routes were NOT restored." >&2; exit 1; }
+if [ "$APPLY" -eq 1 ] && in_scope maintenance && in_scope replicas; then
+  oc rollout status deploy/php -n "$NS" --timeout=10m || stop_before_ingress "legacy php did not finish rolling out"
+fi
 
-# 4. Legacy maintenance mode. Needs legacy php running; otherwise it is reported, not guessed. Every switch keeps some
-# maintenance active throughout (V1005): Moodle's --enableold sets the web setting and leaves the CLI file, so going
-# from CLI to web maintenance is --enableold first and then removing the file, never --disable in between.
+# 4. Legacy maintenance mode. Needs legacy php running; in a dry run that is reported, never guessed, and with --apply
+# it stops the restore. Every switch keeps some maintenance active throughout (V1005): Moodle's --enableold sets the web
+# setting and leaves the CLI file, so going from CLI to web maintenance is --enableold first and then removing the file,
+# never --disable in between. After an apply, the mode must read back as captured.
 wantfile=$(jq -r .climaintenance_file "$CAP/maintenance.json"); wantset=$(jq -r .maintenance_enabled "$CAP/maintenance.json")
 if in_scope maintenance && [ "$wantfile" != "null" ]; then
   if [ "$(oc get deploy php -n "$NS" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" = "" ]; then
+    [ "$APPLY" -eq 1 ] && stop_before_ingress "maintenance can't be restored: legacy php is not ready or unreadable (captured file=$wantfile setting=$wantset)"
     echo "SKIP  maintenance: legacy php not ready (captured file=$wantfile setting=$wantset)"; changes=$((changes + 1))
   else
     mphp() { oc exec -n "$NS" deploy/php -c php -- php /var/www/html/admin/cli/maintenance.php "$@"; }
-    havefile=$(oc exec -n "$NS" deploy/php -c php -- sh -c 'test -f /var/www/moodledata/climaintenance.html && echo true || echo false')
-    haveset=$(oc exec -n "$NS" deploy/php -c php -- php /var/www/html/admin/cli/cfg.php --name=maintenance_enabled 2>/dev/null | tail -1)
+    readfile() { oc exec -n "$NS" deploy/php -c php -- sh -c 'test -f /var/www/moodledata/climaintenance.html && echo true || echo false'; }
+    readset() { oc exec -n "$NS" deploy/php -c php -- php /var/www/html/admin/cli/cfg.php --name=maintenance_enabled 2>/dev/null | tail -1; }
+    havefile=$(readfile); haveset=$(readset)
     if [ "$wantfile" != "$havefile" ] || [ "$wantset" != "$haveset" ]; then
       if [ "$wantfile" = true ]; then
         do_cmd "maintenance $havefile/$haveset -> CLI ($wantfile/$wantset)" mphp --enable
@@ -136,6 +147,11 @@ if in_scope maintenance && [ "$wantfile" != "null" ]; then
           oc exec -n "$NS" deploy/php -c php -- rm -f /var/www/moodledata/climaintenance.html
       else
         do_cmd "maintenance $havefile/$haveset -> off" mphp --disable
+      fi
+      if [ "$APPLY" -eq 1 ]; then
+        nowfile=$(readfile); nowset=$(readset)
+        [ "$nowfile" = "$wantfile" ] && [ "$nowset" = "$wantset" ] \
+          || stop_before_ingress "maintenance reads back as file=$nowfile setting=$nowset, not the captured $wantfile/$wantset"
       fi
     fi
   fi
@@ -148,7 +164,11 @@ in_scope replicas && replicas_step cron
 in_scope cronjobs && while read -r cj; do
   is_release "$(jq -c .labels <<< "$cj")" && continue
   name=$(jq -r .name <<< "$cj"); want=$(jq -r .suspend <<< "$cj")
-  have=$(oc get cronjob "$name" -n "$NS" -o jsonpath='{.spec.suspend}' 2>/dev/null || echo missing)
+  # A failed read is not a difference: only NotFound counts as missing (V1503).
+  if ! have=$(oc get cronjob "$name" -n "$NS" -o jsonpath='{.spec.suspend}' 2>"$TMP/cj-err"); then
+    grep -q NotFound "$TMP/cj-err" || { echo "ERROR CronJob/$name could not be read: $(head -1 "$TMP/cj-err")" >&2; exit 1; }
+    echo "MISSING CronJob/$name (not recreated by this script)"; changes=$((changes + 1)); continue
+  fi
   [ "$have" = "" ] && have=false
   [ "$want" != "$have" ] && do_cmd "CronJob/$name suspend $have -> $want" \
     oc patch -n "$NS" "cronjob/$name" --type=merge -p "{\"spec\":{\"suspend\":$want}}"
@@ -158,8 +178,14 @@ done < <(jq -c '.[]' "$CAP/cronjobs.json")
 in_scope routes && while read -r route; do
   name=$(jq -r .metadata.name <<< "$route")
   is_release "$(jq -c '.metadata.labels // {}' <<< "$route")" && continue   # the release's own Route is Helm's
-  live=$(oc get route "$name" -n "$NS" -o json 2>/dev/null | jq -c 'del(.status, .metadata.resourceVersion, .metadata.uid,
-    .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields)' || true)
+  # A failed read is not a missing Route: only NotFound is (V1503).
+  if raw=$(oc get route "$name" -n "$NS" -o json 2>"$TMP/rt-err"); then
+    live=$(jq -c 'del(.status, .metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation,
+      .metadata.managedFields)' <<< "$raw")
+  else
+    grep -q NotFound "$TMP/rt-err" || { echo "ERROR Route/$name could not be read: $(head -1 "$TMP/rt-err")" >&2; exit 1; }
+    live=""
+  fi
   # Ignore kubectl's last-applied-configuration: `oc replace` rewrites it whenever it exists, so a restored Route could
   # never compare equal (Pass B window 1, 2026-11-26). It is tooling bookkeeping, not routing.
   cmp() { jq -S '{spec, annotations: (.metadata.annotations // {} | del(.["openshift.io/host.generated"], .["kubectl.kubernetes.io/last-applied-configuration"])), labels: (.metadata.labels // {})}'; }
@@ -175,4 +201,9 @@ in_scope routes && while read -r route; do
 done < <(jq -c '.[]' "$CAP/routes.json")
 
 if [ "$changes" -eq 0 ]; then echo "matches capture '$NAME'"; exit 0; fi
-if [ "$APPLY" -eq 1 ]; then echo "applied $changes change(s); run again without --apply to confirm it matches"; else echo "$changes difference(s); dry run, nothing changed"; exit 3; fi
+if [ "$APPLY" -eq 0 ]; then echo "$changes difference(s); dry run, nothing changed"; exit 3; fi
+# After an apply, compare again: success means the namespace now matches the capture in every scope restored (V1503).
+echo "applied $changes change(s); comparing with capture '$NAME' again"
+if RESTORE_SCOPE=$RESTORE_SCOPE "$0" "$NS" "$NAME" ${REL:+"$REL"}; then echo "restored: matches capture '$NAME'"; exit 0; fi
+echo "POST-APPLY COMPARISON FAILED: the namespace still differs from capture '$NAME' (listed above)" >&2
+exit 1

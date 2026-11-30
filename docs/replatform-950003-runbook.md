@@ -756,6 +756,7 @@ The independent review is in [replatform-950003-v15-review.md](replatform-950003
 | Finding | What changed | Tested | Where |
 |---|---|---|---|
 | **V1501 (blocker)** <ul><li>`--abort` and the clean-up dropped `moodle_bailout` without proving it was theirs or unused.</li><li>A retry could reuse an old record.</li><li>Clean-up progress was keyed by namespace.</li><li>A committed return's database looked disposable.</li></ul> | `return-guard.sh`: <ul><li>a `RETURN_ID` bound to the cluster, namespace, Galera, capture, checksum record and dump;</li><li>state kept on the database itself (`COMMENT`), tagged `handover` before anything is granted and `live` by `commit`;</li><li>a fresh proof before every import and drop, and the drop re-checks the tag in the same session.</li></ul> Also: `legacy-cleanup.sh` keeps progress per return and refuses an unfenced legacy; `unrestrict-routes.sh` won't open legacy on `moodle_bailout` before the commit. No force flag. `RETURN_ID` replaces `CAPTURE` for the switch and the clean-up | **Locally, 118 checks:** <ul><li>a paused live `moodle_bailout`;</li><li>stale progress and marks;</li><li>failed reads: pods, a Secret, the backup's mount, the database;</li><li>partially restored consumers: a template, a running pod, the backup's mounted file, a leftover grant;</li><li>ownership, bindings, the commit gate.</li></ul> **Read-only against dev:** nothing names it; all 5 Galera nodes Primary and Synced. **Galera's drop path: Set A drill 4** | §14.0, §14.3, §14.6, §14.8, §14 Abandon; `return-guard.sh`, `bailout-import.sh`, `bailout-switch.sh`, `legacy-cleanup.sh`, `unrestrict-routes.sh`, `test-return-guard.sh` |
+| **V1503 (major)** <ul><li>The switch back ignored every restore error, proved only php and cron, and then revoked the grant.</li><li>The switch's backup retarget could match nothing and still succeed.</li><li>The php proof stopped waiting without failing.</li><li>A restore could skip maintenance yet still reopen cron and Routes.</li></ul> | <ul><li>`state-restore.sh` stops on read or apply errors and before cron and Routes when php or maintenance is unresolved, and compares again after applying.</li><li>`bailout-unswitch.sh` accepts only "matches" or "differences" from a dry run, rolls out, and proves every consumer before revoking: php in every pod, the cron probe, nothing naming `moodle_bailout`, the running backup's target.</li><li>The switch needs exactly one target line, reads it back and sees it in the restarted pod; a re-run carries on.</li><li>`prove_php` fails if a pod is still terminating.</li></ul> | **Locally, 48 more checks**, against a fake cluster whose pods follow their Deployments: <ul><li>failed reads and patches;</li><li>a patch that doesn't take;</li><li>a stale backup mount;</li><li>a consumer outside the capture;</li><li>a pod stuck terminating;</li><li>maintenance unresolvable or not reading back (Routes untouched);</li><li>the happy paths, with the grant kept until the end.</li></ul> **Read-only against dev:** the dry runs match `passb3-precutover` | `state-restore.sh`, `bailout-unswitch.sh`, `bailout-switch.sh`, `which-db.sh`, `test-fake-oc.sh`; §8.3, §14.6 |
 | S16's check flagged dev's own default image-pull group as an outsider: its name contains the namespace, so it never matched test's | The namespace's own service-account group counts as its automation | Read-only: test → dev clear; prod → dev one user, for the owner before prod's Pass C | `access-diff.sh` |
 
 ## 1. Summary
@@ -1712,7 +1713,10 @@ which happens as its own approved step.
   (`precutover`, `prereturn`). A capture holds maintenance mode, cron replicas, all Route YAML, the health monitor, replica
   counts and `DB_NAME` for each consumer. The output is private (S9). *Written 2026-11-25:* capture is read-only (legacy's
   maintenance state via its own `cfg.php`); restore is a dry run unless `--apply`, restores only legacy objects (Helm
-  owns the new stack's), and replaces Routes and env arrays whole. Tested read-only against legacy dev: a fresh capture
+  owns the new stack's), and replaces Routes and env arrays whole. Since V1503, a restore:
+  - stops on any read or apply error (only NotFound counts as missing);
+  - stops **before cron and Routes** if php doesn't roll out, or maintenance can't be restored and read back;
+  - after applying, compares again, and succeeds only if the namespace then matches the capture. Tested read-only against legacy dev: a fresh capture
   matches, and an altered copy produced exactly its four differences with the right commands. Legacy `DB_NAME` comes
   from the `moodle-secrets` Secret on php, cron **and the pod-health-monitor**.
 - `writer-fence.sh` / `writer-unfence.sh` (S13, DR04, V501): work from an inventory of every ingress path (public,
@@ -2675,11 +2679,22 @@ Legacy stays in CLI maintenance (`climaintenance.html` also keeps cron gated), a
 With `--apply` it then tags it `handover` and records that, before anything is granted (V1501). From then on `--abort`
 refuses it: only the clean-up below (which switches back and proves it first) or the commit (14.8) can follow.
 
-**Undo:** `bailout-unswitch.sh` puts the frozen `moodle` back everywhere, restores the backup target and revokes the grant
-(only if the grant exists). The switch takes the return's capture from `RETURN_ID`; `bailout-unswitch.sh` takes it from
-`CAPTURE`, which `legacy-cleanup.sh` sets from the return. `bailout-unswitch.sh` names the release (`RELEASE`, default `psa-moodle`) so the new stack's own objects are never touched. Their proofs
-(`which-db.sh`) wait out php pods still terminating and give the cron probe its script as `php -r` code, because `oc
-debug` passes no stdin to a command (both broke the first switch in Pass B run 2).
+**Undo:** `bailout-unswitch.sh` puts the frozen `moodle` back everywhere and restores the backup target. It stops on any
+read or apply error and compares the result with the capture (V1503). It then restarts the backup and waits for every
+consumer's rollout. It revokes the grant (if one exists) only after proving, fresh:
+- php in every pod, with none left terminating;
+- the cron probe;
+- nothing in the namespace names `moodle_bailout`;
+- the running backup's own target, read in its pod, doesn't name it.
+
+The switch's backup retarget likewise needs exactly one target line. It reads the change back, then sees it inside the
+restarted backup pod. Run again after stopping part-way, it finds the target already retargeted and carries on.
+
+The switch takes the return's capture from `RETURN_ID`; `bailout-unswitch.sh` takes it from `CAPTURE`, which
+`legacy-cleanup.sh` sets from the return. `bailout-unswitch.sh` names the release (`RELEASE`, default `psa-moodle`), so
+the new stack's own objects are never touched. Their proofs (`which-db.sh`) wait out php pods still terminating, and fail
+if one still is. They give the cron probe its script as `php -r` code, because `oc debug` passes no stdin to a command
+(both broke the first switch in Pass B run 2).
 
 ### 14.7 Caches and validation (RB02)
 Redis is already running (D1).
