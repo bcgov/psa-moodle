@@ -2359,8 +2359,11 @@ created with `--internal`, so it has no route to the internet.
       dev's logged-in pages in Pass B, and approved by the owner;
     - fault phases (the Valkey outage, a Postgres failover) are judged separately: failures only at the moment of the
       fault, and recovery within a minute.
-  - **On a miss,** the stack is tuned (PHP-FPM pool and memory, Postgres, Valkey memory) and re-tested before Pass C; the
-    cutover does not proceed on a miss. Pass C repeats the browser probe with each target's own image and data.
+  - **On a miss,** the stack is tuned (PHP-FPM pool and memory, Postgres, Valkey memory) and re-tested; **prod's** cutover
+    does not proceed on a miss. Pass C repeats the browser probe with each target's own image and data.
+  - **When (owner, 2026-11-30):** the load test gates **prod's window**, not Pass C or test's window. Platform Services
+    is backlogged (the prod quota request of 2026-11-25 was still waiting on 2026-11-30), and test's users are a handful
+    of course developers. Booked by email the same day, asking whether in-namespace traffic needs a slot at all.
 - **Pass C: production-scale acceptance, once per target: test first, then prod (J3).**
   - **S16 gate first, before any of the target's data is loaded:** `access-diff.sh <target> 950003-dev` is clear, or
     each name it reports is confirmed or paused.
@@ -2401,8 +2404,8 @@ created with `--internal`, so it has no route to the internet.
   reconcile §11, §13 and §14.
 
 **Exit gate:** two clean Pass B runs as above; Pass C passed for each target (test before test's window, prod before
-prod's); measured window, return and pause durations the owner accepts; the S12 restore demonstrated; and sign-off from
-reviewers and the owner.
+prod's); **the load test passed before prod's window** (not before test's, owner 2026-11-30); measured window, return
+and pause durations the owner accepts; the S12 restore demonstrated; and sign-off from reviewers and the owner.
 
 ## 10. Phase 3: 950003-test (production-grade)
 
@@ -2440,6 +2443,8 @@ reviewers and the owner.
 - **Tell learners** and agree the window (from 17:00 Pacific, K2), including the nightly backup pause at 02:30 (J1).
 - **E4 in prod:** scale prod's pod-health-monitor to 0 before the new stack is installed.
 - Build the prod recovery package (S8), and pass Pass C for prod (J3).
+- **The load test passed** (§9 "Performance acceptance"; booked with Platform Services), and prod's temporary quota (D1)
+  in place.
 - Provision and verify prod's static fence page (S13; scaled to 0 as of 2026-11-25).
 - Deploy the new stack in its smallest shape with the **prod image (`.04`)**, `install=false`, `outbound=off`, `cron=off`.
   Pre-copy the referenced files.
@@ -2800,6 +2805,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-11-26 | 950003 image home: Artifactory `m950-learning/psa-moodle` (legacy's project; its pull secret is in all three namespaces); every 950003 image by digest, ops included; Valkey 7.2.16 through the same project | Owner |
 | 2026-11-26 | php-fpm metrics sidecar off in 950003: its only image is unmaintained and carries CRITICAL CVEs | Owner |
 | 2026-11-26 | Pass A setup approved and done: Artifactory credentials copied from the platform-managed account into the repository secrets; `psa-moodle-deployer` (admin in `950003-dev` only) and its token; GitHub environment `950003-dev` with the owner as required reviewer | Owner |
+| 2026-11-30 | The load test gates **prod's** window, not Pass C or test's window: Platform Services is backlogged (prod quota request of 2026-11-25 still waiting) and test's users are a handful of course developers. One email the same day chases the quota and books the test | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
