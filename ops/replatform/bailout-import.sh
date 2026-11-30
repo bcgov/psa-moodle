@@ -1,66 +1,78 @@
 #!/usr/bin/env bash
 # Load a checked return dump into `moodle_bailout` through a restricted account (replatform runbook §8.3 Return, RB13,
-# E5, §14.3). CHANGES THE TARGET DATABASE SERVER: each run is an approved E5 step.
+# E5, §14.3). CHANGES THE TARGET DATABASE SERVER: each run is an approved E5 step. Guarded by return-guard.sh (V1501).
 #
-#   TARGET=galera:<ns>/<pod> bailout-import.sh <dump.sql.gz>     import
-#   TARGET=galera:<ns>/<pod> bailout-import.sh --abort           recover an interrupted import: drop moodle_bailout
-#                                                                and the import account (the frozen `moodle` is untouched)
-# Steps:
-#   1. bailout-dump-check.sh must accept the dump.
-#   2. Create `moodle_bailout` (utf8mb4_unicode_ci) and the account `moodle_bailout_import`, with privileges on
-#      `moodle_bailout`.* ONLY. Refuse if `moodle_bailout` already holds tables this run didn't record creating.
-#   3. Load the dump as that account, with `moodle_bailout` as the default database.
-#   4. Drop the account.
-# Progress is recorded in a private file keyed by target and dump checksum, so a retry can't run against the wrong
-# database or a different dump.
+#   RETURN_ID=<id> TARGET=galera:<ns>/<pod> bailout-import.sh <dump.sql.gz>   import: a new attempt
+#   RETURN_ID=<id> TARGET=galera:<ns>/<pod> bailout-import.sh --abort          recover an interrupted or failed attempt
+#
+# Import:
+#   1. bailout-dump-check.sh must accept the dump, and it must be this return's dump (bound by SHA-256 at the first
+#      attempt; a different dump is a different return).
+#   2. The guard's fresh proof (import): nothing committed or handed over; `moodle_bailout` and the import account don't
+#      exist; no privilege applies to the name; nothing in the namespace names it; legacy fenced and drained.
+#   3. CREATE DATABASE (never IF NOT EXISTS) with this attempt's tag, state `loading`; the account `moodle_bailout_import`
+#      with privileges on `moodle_bailout`.* ONLY.
+#   4. Load the dump as that account, with `moodle_bailout` as the default database.
+#   5. The tag set to `loaded`; the account dropped.
+# Abort: drops the import account and `moodle_bailout` only if the guard proves (abort) that it is this return's latest
+#   attempt, tagged `loading` or `loaded`, never handed over, and unused: no consumer, connection, privilege other than
+#   the import account's, terminating pod, or unfenced legacy. A handed-over return is undone by legacy-cleanup.sh.
+#   The frozen `moodle` is never touched.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/rp-mariadb-target.sh"
-STATE_DIR="$HOME/Moodle/private-backups/bailout-import-state"
-umask 077; mkdir -p "$STATE_DIR"
-STATE="$STATE_DIR/$(echo "$TARGET" | tr '/:' '__').txt"
-log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$STATE"; }
+. "$HERE/return-guard.sh"
+rg_load
+read -r att nonce < <(rg_attempt)
 
 if [ "${1:-}" = "--abort" ]; then
-  log "abort: dropping moodle_bailout and moodle_bailout_import"
-  admin_sql <<'SQL'
-DROP DATABASE IF EXISTS moodle_bailout;
-DROP USER IF EXISTS 'moodle_bailout_import'@'%';
-SQL
-  log "aborted"; exit 0
+  rg_has committed && rg_die "return $RETURN_ID was committed: $RG_DB is legacy's live database"
+  rg_has handover-started && rg_die "return $RETURN_ID was handed over: undo it with legacy-cleanup.sh, not --abort"
+  tag=$(rg_tag) || rg_die "could not read the database server"
+  target_rm /tmp/rp-import.cnf || true   # an interrupted load can leave the account's client file behind
+  if [ "$tag" = absent ]; then
+    rg_import_account_idle_drop || rg_die "$RG_DB is absent, but the import account could not be proven idle and dropped"
+    rg_event "aborted attempt=$att: $RG_DB absent; import account dropped if it existed"
+    echo "nothing to drop: $RG_DB does not exist; the import account is gone"; exit 0
+  fi
+  rg_prove_disuse abort || rg_die "NOT PROVEN: $RG_DB is left exactly as it is"
+  rg_drop "${tag#present }" || rg_die "the drop failed, or $RG_DB's tag changed after the proof: nothing more is done"
+  rg_event "aborted attempt=$att: import account and $RG_DB dropped"
+  echo "aborted attempt $att: $RG_DB and the import account dropped; the frozen $RG_FROZEN_DB is untouched"; exit 0
 fi
 
 DUMP=${1:?dump.sql.gz}
 "$HERE/bailout-dump-check.sh" "$DUMP" | tail -3
 SUM=$(shasum -a 256 "$DUMP" | cut -d' ' -f1)
-if [ -s "$STATE" ] && ! grep -q "dump $SUM" "$STATE" && ! grep -q '^.* aborted$' <(tail -1 "$STATE"); then
-  echo "progress file $STATE belongs to another dump; finish or --abort that import first" >&2; exit 1
-fi
-log "dump $SUM target $TARGET"
+rg_bind_dump "$SUM"
+rg_prove_disuse import || rg_die "NOT PROVEN: nothing was created"
 
-existing=$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='moodle_bailout'")
-if [ "$existing" != "0" ] && ! grep -q "dump $SUM created moodle_bailout" "$STATE"; then
-  echo "moodle_bailout already holds $existing tables that this import didn't create; --abort first if they are disposable" >&2
-  exit 1
-fi
-
-PW=$(openssl rand -hex 24)
-admin_sql <<SQL
-CREATE DATABASE IF NOT EXISTS moodle_bailout DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-DROP USER IF EXISTS 'moodle_bailout_import'@'%';
-CREATE USER 'moodle_bailout_import'@'%' IDENTIFIED BY '$PW';
-GRANT ALL PRIVILEGES ON moodle_bailout.* TO 'moodle_bailout_import'@'%';
+att=$((att + 1)); nonce=$(openssl rand -hex 8)
+rg_event "attempt n=$att nonce=$nonce creating"
+admin_sql <<SQL || rg_die "could not create $RG_DB (attempt $att): see the error above"
+CREATE DATABASE \`$RG_DB\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+  COMMENT 'psa-return id=$RETURN_ID attempt=$att nonce=$nonce state=loading';
 SQL
-log "dump $SUM created moodle_bailout and moodle_bailout_import (privileges on moodle_bailout.* only)"
+rg_event "created attempt=$att"
+PW=$(openssl rand -hex 24)
+admin_sql <<SQL || rg_die "could not create the import account (attempt $att): recover with --abort"
+CREATE USER '$RG_IMPORT_USER'@'%' IDENTIFIED BY '$PW';
+GRANT ALL PRIVILEGES ON \`$RG_DB\`.* TO '$RG_IMPORT_USER'@'%';
+SQL
+echo "created $RG_DB (attempt $att, tagged loading) and $RG_IMPORT_USER (privileges on $RG_DB.* only)"
 
-printf '[client]\nuser=moodle_bailout_import\npassword=%s\n' "$PW" | put_file /tmp/rp-import.cnf
+printf '[client]\nuser=%s\npassword=%s\n' "$RG_IMPORT_USER" "$PW" | put_file /tmp/rp-import.cnf
+trap 'target_rm /tmp/rp-import.cnf >/dev/null 2>&1 || true' EXIT   # also when the load is interrupted
 start=$SECONDS
-if gzip -dc "$DUMP" | target_mariadb --defaults-extra-file=/tmp/rp-import.cnf --database=moodle_bailout; then
-  log "dump $SUM loaded in $((SECONDS - start))s"
+if gzip -dc "$DUMP" | target_mariadb --defaults-extra-file=/tmp/rp-import.cnf --database="$RG_DB"; then
+  target_rm /tmp/rp-import.cnf
 else
   target_rm /tmp/rp-import.cnf
-  log "dump $SUM LOAD FAILED after $((SECONDS - start))s; recover with --abort"; exit 1
+  rg_event "load-failed attempt=$att seconds=$((SECONDS - start))"
+  rg_die "LOAD FAILED after $((SECONDS - start)) s (attempt $att): recover with --abort"
 fi
-target_rm /tmp/rp-import.cnf
-admin_sql -e "DROP USER IF EXISTS 'moodle_bailout_import'@'%'"
-log "dump $SUM import account dropped; moodle_bailout has $(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='moodle_bailout'") tables"
+rg_set_tag loaded "$att" "$nonce" || rg_die "loaded, but the tag could not be set to loaded: recover with --abort"
+admin_sql -e "DROP USER IF EXISTS '$RG_IMPORT_USER'@'%'"
+tables=$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '$RG_DB'")
+rg_event "loaded attempt=$att seconds=$((SECONDS - start)) tables=$tables"
+echo "attempt $att loaded in $((SECONDS - start)) s: $RG_DB has $tables tables, tagged loaded; import account dropped"

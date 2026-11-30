@@ -35,5 +35,8 @@ prove_cron moodle || bad=1
 [ "$bad" -eq 0 ] || { echo "NOT PROVEN: the grant stays until php and cron use moodle" >&2; exit 1; }
 
 echo "== 3. revoke $APP_USER on moodle_bailout.*"
-admin_sql -e "REVOKE ALL PRIVILEGES ON moodle_bailout.* FROM '$APP_USER'@'%'"
+# Only a grant that exists: a switch that stopped before its GRANT left none, and REVOKE of a missing grant is an error.
+granted=$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES
+  WHERE GRANTEE = '''$APP_USER''@''%''' AND TABLE_SCHEMA IN ('moodle_bailout', 'moodle\\_bailout')")
+if [ "$granted" != 0 ]; then admin_sql -e "REVOKE ALL PRIVILEGES ON moodle_bailout.* FROM '$APP_USER'@'%'"; else echo "   no grant to revoke"; fi
 echo "unswitched and proven"

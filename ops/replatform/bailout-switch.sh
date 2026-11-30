@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Hand legacy over to `moodle_bailout` (replatform runbook §14.6, D3, DR01, DR02, DR05, V506). CHANGES THE CLUSTER.
-# Dry run unless --apply. Requires the return's capture (state-capture.sh; CAPTURE, default `prereturn`) so
-# bailout-unswitch.sh can undo it. Use the same CAPTURE for both scripts.
+# Dry run unless --apply. The return (RETURN_ID, return-guard.sh) gives the capture bailout-unswitch.sh undoes it from.
 #
-#   TARGET=galera:<ns>/<galera pod> bailout-switch.sh <namespace> [--apply]
+#   RETURN_ID=<id> TARGET=galera:<ns>/<galera pod> bailout-switch.sh <namespace> [--apply]
 #
+# 0. The guard (V1501): `moodle_bailout` must be this return's latest import, tagged `loaded` (or `handover`, when a
+#    switch that stopped part-way is run again), and nothing committed. With --apply its tag becomes `handover` and the
+#    journal records it BEFORE anything is granted, so from here on --abort refuses it and only legacy-cleanup.sh (which
+#    switches back and proves it first) or the commit (§14.8) can follow.
 # 1. GRANT the application account (default `moodle`) on moodle_bailout.*, then prove a php pod connects to
 #    moodle_bailout with its own credentials, before anything switches.
 # 2. DB_NAME=moodle_bailout on every env consumer in db-consumers.md (php, cron, pod-health-monitor); wait for php.
@@ -20,10 +23,25 @@ ENV_CONSUMERS=${ENV_CONSUMERS:-"php cron pod-health-monitor"}
 BACKUP_CM=${BACKUP_CM:-moodle-db-backup-storage-config}
 . "$HERE/rp-mariadb-target.sh"
 . "$HERE/which-db.sh"
-CAPTURE=${CAPTURE:-prereturn}
-[ -d "$HOME/Moodle/private-backups/state-$NS-$CAPTURE" ] || { echo "no $CAPTURE capture: run state-capture.sh $NS $CAPTURE first" >&2; exit 1; }
+. "$HERE/return-guard.sh"
+rg_load
+[ "$NS" = "$RG_NS" ] || rg_die "namespace $NS is not return $RETURN_ID's ($RG_NS)"
+[ "$APP_USER" = "$RG_APP_USER" ] || rg_die "APP_USER $APP_USER is not return $RETURN_ID's ($RG_APP_USER)"
 step() { echo "== $*"; }
 run() { echo "   $(printf '%q ' "$@")"; if [ "$APPLY" -eq 1 ]; then "$@"; fi; }
+
+step "0. the return: $RETURN_ID (capture $CAPTURE)"
+rg_has committed && rg_die "return $RETURN_ID is committed already"
+tag=$(rg_tag) || rg_die "could not read the database server"
+rg_tag_mine "$tag" || rg_die "$RG_DB is not this return's latest import (${tag#present })"
+state=$(rg_tag_field "$tag" 4)
+case "$state" in loaded|handover) ;; *) rg_die "$RG_DB is '$state': only a loaded import is handed over" ;; esac
+read -r att nonce < <(rg_attempt)
+echo "   $RG_DB: attempt $att, $state"
+if [ "$APPLY" -eq 1 ]; then
+  [ "$state" = handover ] || rg_set_tag handover "$att" "$nonce" || rg_die "could not tag $RG_DB as handed over: nothing switched"
+  rg_event "handover-started attempt=$att"
+fi
 
 step "1. grant $APP_USER on moodle_bailout.* and prove a php pod connects to it"
 if [ "$APPLY" -eq 1 ]; then
@@ -61,6 +79,7 @@ if [ "$APPLY" -eq 1 ]; then
     | jq '.data["backup-file"] |= sub("/moodle\n"; "/moodle_bailout\n")' | oc replace -f -
   oc get configmap "$BACKUP_CM" -n "$NS" -o jsonpath='{.data.backup-file}' | head -1 | sed 's/^/   backup target: /'
   oc rollout restart -n "$NS" deploy/moodle-db-backup-storage
+  rg_event "handover-proven attempt=$att"
 else
   echo "   backup-file: mariadb=mariadb-galera:3306/moodle -> /moodle_bailout; oc rollout restart deploy/moodle-db-backup-storage"
 fi

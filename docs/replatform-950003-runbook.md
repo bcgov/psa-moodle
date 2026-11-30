@@ -749,6 +749,15 @@ and tested:
 next deploy (the stack is fenced, so the `fenced` profile); dev's `psa-moodle-known-gaps` ConfigMap is a cluster change
 for the owner to approve.
 
+## 0.14 Changes in v1.6 (in progress): the review of v1.5 (2026-11-30)
+
+The independent review is in [replatform-950003-v15-review.md](replatform-950003-v15-review.md). Done so far:
+
+| Finding | What changed | Tested | Where |
+|---|---|---|---|
+| **V1501 (blocker)** <ul><li>`--abort` and the clean-up dropped `moodle_bailout` without proving it was theirs or unused.</li><li>A retry could reuse an old record.</li><li>Clean-up progress was keyed by namespace.</li><li>A committed return's database looked disposable.</li></ul> | `return-guard.sh`: <ul><li>a `RETURN_ID` bound to the cluster, namespace, Galera, capture, checksum record and dump;</li><li>state kept on the database itself (`COMMENT`), tagged `handover` before anything is granted and `live` by `commit`;</li><li>a fresh proof before every import and drop, and the drop re-checks the tag in the same session.</li></ul> Also: `legacy-cleanup.sh` keeps progress per return and refuses an unfenced legacy; `unrestrict-routes.sh` won't open legacy on `moodle_bailout` before the commit. No force flag. `RETURN_ID` replaces `CAPTURE` for the switch and the clean-up | **Locally, 118 checks:** <ul><li>a paused live `moodle_bailout`;</li><li>stale progress and marks;</li><li>failed reads: pods, a Secret, the backup's mount, the database;</li><li>partially restored consumers: a template, a running pod, the backup's mounted file, a leftover grant;</li><li>ownership, bindings, the commit gate.</li></ul> **Read-only against dev:** nothing names it; all 5 Galera nodes Primary and Synced. **Galera's drop path: Set A drill 4** | §14.0, §14.3, §14.6, §14.8, §14 Abandon; `return-guard.sh`, `bailout-import.sh`, `bailout-switch.sh`, `legacy-cleanup.sh`, `unrestrict-routes.sh`, `test-return-guard.sh` |
+| S16's check flagged dev's own default image-pull group as an outsider: its name contains the namespace, so it never matched test's | The namespace's own service-account group counts as its automation | Read-only: test → dev clear; prod → dev one user, for the owner before prod's Pass C | `access-diff.sh` |
+
 ## 1. Summary
 
 | | |
@@ -1785,11 +1794,28 @@ which happens as its own approved step.
 **Return (D3, RB13)**
 - `bailout-dump-check.sh`: accepts only a single-database `mariadb-dump`, without `--databases`. It rejects `USE`,
   `CREATE DATABASE`, `DROP DATABASE` and any statement naming another schema. It reports the table count and checksums.
+- `return-guard.sh` (V1501) holds a return's identity and state:
+  - **Identity:** a `RETURN_ID`, bound to the cluster, namespace, Galera, capture, checksum record and dump.
+  - **State:** a private journal, plus the database's own `COMMENT`: `loading`, `loaded`, `handover`, `live`.
+  - **Fresh proof** before any import or drop:
+    - ownership, by this attempt's nonce;
+    - no pod terminating;
+    - nothing names `moodle_bailout`: no workload template at any replica count, pod, ConfigMap or referenced Secret
+      (Secrets are tested privately, never printed);
+    - the backup's mounted configuration, read inside its pod, doesn't name it;
+    - legacy fenced and drained;
+    - no connection on any Galera node;
+    - no privilege but the import account's;
+    - every Galera node Primary and Synced.
+  - `commit` records §14.8.
+  - Local negative tests: `test-return-guard.sh`.
 - `bailout-import.sh`:
-  1. As an approved E5 step, create the account `moodle_bailout_import` with privileges on `moodle_bailout.*` **only**.
-  2. Load the checked dump through that account.
-  3. Record progress so a retry cannot run against the wrong database.
-  4. Drop the account afterwards.
+  1. As an approved E5 step, after the guard's proof, create `moodle_bailout` (tagged with this attempt) and the account
+     `moodle_bailout_import` with privileges on `moodle_bailout.*` **only**.
+  2. Load the return's own checked dump (bound by SHA-256) through that account, then tag the database `loaded`.
+  3. Drop the account afterwards.
+
+  `--abort` drops an attempt only on the guard's proof, and never one that was handed over.
 - `db-consumers.md`: the reviewed inventory of everything that selects legacy's database. That is php and cron (via
   `DB_NAME`), **the pod-health-monitor (also `DB_NAME`, found 2026-11-25)**, the database backup
   (`moodle-db-backup-storage-config`), and anything else the pre-phase re-run of Phase 0 finds.
@@ -1834,12 +1860,14 @@ which happens as its own approved step.
        `db-consumers.md`; the original backup target), then `which-db.php` on every php pod and the cron probe must show
        `moodle`.
     3. **Frozen checksums:** `frozen-checksums.sql` must match the §14.0 record, taken **after** the switch.
-    4. **Remove the return's resources:** `REVOKE` the grant on `moodle_bailout.*`, then drop the import account and
-       `DROP DATABASE moodle_bailout`, now that no consumer selects it.
+    4. **Remove the return's resources:** only on the guard's fresh proof, never on earlier marks. The import account
+       and `moodle_bailout` are dropped only if the database's tag is unchanged at that moment. Step 2 already revoked
+       the grant.
 
     If a step can't run, **it and every later step wait**, and nothing is changed partially: until step 1 succeeds,
     legacy's database configuration (`DB_NAME`, the grant, the backup target) is left exactly as it was. The script
-    records where it stopped, and why, in `pending-cleanup.md`; re-running it resumes from that step.
+    records where it stopped, and why, in the return's own `pending-cleanup.md`; re-running it resumes from that step.
+    It refuses a committed return, and a legacy that isn't proven fenced.
   - **While `pending-cleanup.md` lists anything:** no Route reaches legacy, legacy cron stays at 0, and legacy is not
     reopened, is not a return target, and is not the last resort. The original `moodle` database is preserved, and
     `moodle_bailout` is kept.
@@ -2558,6 +2586,12 @@ business days for test, 5 for prod.
   - the temporary quota still holds (D1).
 - The recovery package is current (S8); `state-capture.sh prereturn` has run (S14); `frozen-checksums.sql` has recorded
   the frozen `moodle`'s per-table checksums (V504).
+- **Start the return** (V1501): `TARGET=<galera> return-guard.sh new <ns> prereturn <frozen-checksum file>`.
+  - It refuses while another return on that Galera is open, or while a `moodle_bailout` or import account exists.
+  - It binds the cluster, namespace, Galera, capture and checksum record (and, at the first import, the dump) to a new
+    `RETURN_ID`, which every later step names. The switch and the clean-up take the capture from it.
+  - Progress lives in that return's private folder, and on the database itself as its `COMMENT`:
+    `loading` → `loaded` → `handover` → `live`.
 - **`reverse-precheck.sh` reports no collisions** (RB08). It also runs **daily through the bail-out window**, so a
   collision is resolved per `unique-conflicts.md` before anyone needs a return, not during one. Proven locally on
   2026-11-25: two synthetic tags differing only by an accent made the reverse conversion stop with `Duplicate entry ...
@@ -2600,13 +2634,23 @@ business days for test, 5 for prod.
        task, capabilities and tables equal the frozen ones; `upgrade.php --is-pending` then reports nothing.
 
 ### 14.3 Load (E5)
-1. Create `moodle_bailout` and the `moodle_bailout_import` account, which has privileges on `moodle_bailout.*` only.
-2. Run `bailout-import.sh` through that account.
+1. `RETURN_ID=<id> bailout-import.sh <dump>` first runs the guard's fresh proof (V1501, `return-guard.sh`):
+   - nothing committed or handed over;
+   - no `moodle_bailout`, no import account, and no privilege that applies to the name;
+   - nothing in the namespace names it;
+   - legacy fenced and drained.
+
+   It then creates `moodle_bailout`, tagged with this attempt in its `COMMENT`, and the `moodle_bailout_import` account,
+   which has privileges on `moodle_bailout.*` only. The first import binds the return to its dump.
+2. It loads the dump through that account, sets the tag to `loaded` and drops the account.
 3. Compare with the local MariaDB: `TARGET=local:<container> DB=moodle_bailout frozen-checksums.sh record`, then the same
    `compare` on Galera. Both are MariaDB 10.6.20, so `CHECKSUM TABLE ... EXTENDED` agrees table by table (Pass B run 2:
    511 of 511).
 
-**If anything fails:** `DROP DATABASE moodle_bailout`. The frozen `moodle` is untouched; retry, abandon (below), or stop.
+**If anything fails:** `RETURN_ID=<id> bailout-import.sh --abort`. It drops `moodle_bailout` only when the guard proves
+the database is this attempt's, was never handed over, and nothing uses it. It never decides from the name, maintenance
+mode or an empty connection list alone. The frozen `moodle` is untouched. Then retry (a new attempt), abandon (below),
+or stop.
 
 ### 14.4 Files and durable state (E5, RB07)
 - Copy, add-only, the content hashes referenced in `moodle_bailout.files` that are absent from legacy
@@ -2627,9 +2671,13 @@ Run `bailout-switch.sh`, which:
 4. retargets legacy's database backup.
 
 Legacy stays in CLI maintenance (`climaintenance.html` also keeps cron gated), and the public Routes stay on the fence target.
-**Undo:** `bailout-unswitch.sh` puts the frozen `moodle` back everywhere, restores the backup target and revokes the grant.
-Both scripts take the return's capture from `CAPTURE` (default `prereturn`; give both the same), and `bailout-unswitch.sh`
-names the release (`RELEASE`, default `psa-moodle`) so the new stack's own objects are never touched. Their proofs
+**Before step 1,** `RETURN_ID=<id> bailout-switch.sh` refuses anything but this return's latest import, tagged `loaded`.
+With `--apply` it then tags it `handover` and records that, before anything is granted (V1501). From then on `--abort`
+refuses it: only the clean-up below (which switches back and proves it first) or the commit (14.8) can follow.
+
+**Undo:** `bailout-unswitch.sh` puts the frozen `moodle` back everywhere, restores the backup target and revokes the grant
+(only if the grant exists). The switch takes the return's capture from `RETURN_ID`; `bailout-unswitch.sh` takes it from
+`CAPTURE`, which `legacy-cleanup.sh` sets from the return. `bailout-unswitch.sh` names the release (`RELEASE`, default `psa-moodle`) so the new stack's own objects are never touched. Their proofs
 (`which-db.sh`) wait out php pods still terminating and give the cron probe its script as `php -r` code, because `oc
 debug` passes no stdin to a command (both broke the first switch in Pass B run 2).
 
@@ -2652,7 +2700,13 @@ Legacy has **no** outbound guard, so nobody triggers completions during these ch
 ### 14.8 Go/no-go 2 and separate approval: reopen legacy
 1. **Recovery set first (S12, DR05):** a verified backup of `moodle_bailout` from the retargeted backup job, plus the
    matching moodledata, checksummed, with the off-site copy on the owner's encrypted disk (`offsite-copy.sh`, as §13.3).
-2. Run `unrestrict-routes.sh`. Then set the Routes, maintenance mode and cron to the **`precutover`** capture's values: the
+2. **Record the commit first** (V1501): `RETURN_ID=<id> return-guard.sh commit`.
+   - It needs a proven handover. It tags `moodle_bailout` `live`, so abort and clean-up refuse it from then on, even
+     paused with nobody connected. Retiring it later is a separately planned change with its own backup.
+   - `unrestrict-routes.sh` refuses to open legacy on `moodle_bailout` until the commit is recorded, so give it
+     `RETURN_ID` and `TARGET`.
+
+   Run `unrestrict-routes.sh`. Then set the Routes, maintenance mode and cron to the **`precutover`** capture's values: the
    state before the original cutover, not the frozen `prereturn` values. **`DB_NAME` stays `moodle_bailout` on every
    consumer, and the backup stays retargeted.** Only Routes, maintenance mode and cron come from `precutover`. Announce.
 
@@ -2682,14 +2736,25 @@ fence. Abandonment must work **even when legacy PHP or Galera is what failed**, 
    `outbound=on`, cron on. Then `RESTORE_SCOPE=routes state-restore.sh prereturn` for the Routes, which sends them back to the new stack, and
    `maintenance.php --disable` on the new site.
 4. **ELM reconciliation for the fence interval** (§14.9, V605), even though the return was abandoned.
-5. **Legacy cleanup, strictly in order** (`legacy-cleanup.sh`, V702). Each step needs the previous one to have succeeded:
+5. **Legacy cleanup, strictly in order** (`RETURN_ID=<id> legacy-cleanup.sh`, V702, V1501).
+   - Progress is kept per return, never per namespace.
+   - It refuses a committed return. On every run it also refuses a legacy that `verify-legacy-fenced.sh` doesn't prove
+     fenced: a Route reaching legacy means it may be serving, and switching it back would put users on the frozen copy.
+   - Each step needs the previous one to have succeeded:
    1. **maintenance and drain:** `maintenance.php --enable` on legacy (CLI maintenance), then wait until no legacy php
       request or Moodle CLI process is running;
    2. **switch back and prove it** (if 14.6 ran): `bailout-unswitch.sh`, then every consumer in `db-consumers.md` shown
       on `moodle` (`which-db.php` on each php pod, the cron probe, the backup target);
    3. **frozen checksums,** after the switch: every table of the frozen `moodle` matches the checksums recorded in §14.0;
-   4. **remove the return's resources** (if 14.3 ran): revoke the grant on `moodle_bailout.*`, drop the import account,
-      then `DROP DATABASE moodle_bailout`.
+   4. **remove the return's resources** (if 14.3 ran), only on the guard's fresh proof. Earlier runs' marks are never
+      proof. It requires:
+      - the database is this return's latest attempt and was never committed;
+      - nothing in the namespace names it;
+      - no connection on any node;
+      - no privilege but the import account's;
+      - the frozen checksums again, if step 3 ran in an earlier run.
+
+      Then the import account and `moodle_bailout` are dropped, only if the database's tag is unchanged at that moment.
 
    If a step can't run (legacy PHP down, Galera unavailable, or the drain doesn't finish), **it and every later step
    wait.** Nothing is changed partially: legacy's `DB_NAME`, grant and backup target stay exactly as they were until step
