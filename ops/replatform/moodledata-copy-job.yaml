@@ -1,15 +1,18 @@
 # moodledata copy Job (runbook O1, RB07, §13.2, §14.4). CHANGES THE CLUSTER: each run needs the owner's approval.
 #
-# Runs scripts/ops/moodledata-copy.sh in the ops image: legacy's moodle-data PVC mounted READ-ONLY at /src, the new
+# Runs scripts/ops/moodledata-copy.sh in the ops image: the source moodledata PVC mounted READ-ONLY at /src, the new
 # stack's moodledata PVC at /dst, the hash lists from a ConfigMap at /list. No network access is needed or used.
+# SOURCE_PVC is the legacy target's moodledata (legacy-target.sh's LT_DATA_PVC): legacy's moodle-data, or in Pass C the
+# fixture's fx-<target>-data, which holds the target's verified copy (runbook §9).
 #
 #   1. Lists (private run folder), from the final dump and a read-only check of legacy's own filedir (expected-differences.md):
 #        sed 's/{PREFIX}//' scripts/ops/referenced-files.sql | <mariadb on the dump's copy> > referenced.tsv
 #        known-missing.txt  (check-filedir.sh's unexpected list for legacy itself)
 #      The ConfigMap limit is 1 MiB: prod's list is about 480 KB (8,772 hashes, 2026-11).
 #   2. oc -n "$NAMESPACE" create configmap rp-moodledata-copy-list --from-file=referenced.tsv --from-file=known-missing.txt
-#   3. NAMESPACE=950003-<env> TARGET_PVC=psa-moodle-moodledata OPS_IMAGE=<registry>/psa-moodle/ops@sha256:<digest> \
-#        envsubst '$NAMESPACE $TARGET_PVC $OPS_IMAGE' < ops/replatform/moodledata-copy-job.yaml | oc apply -f -
+#   3. NAMESPACE=950003-<env> SOURCE_PVC=moodle-data TARGET_PVC=psa-moodle-moodledata \
+#        OPS_IMAGE=<registry>/psa-moodle/ops@sha256:<digest> \
+#        envsubst '$NAMESPACE $SOURCE_PVC $TARGET_PVC $OPS_IMAGE' < ops/replatform/moodledata-copy-job.yaml | oc apply -f -
 #   4. oc -n "$NAMESPACE" logs -f job/rp-moodledata-copy     # ends "moodledata copy complete and verified"
 #   Re-run after a failure: delete the Job (not the PVC) and apply again; the copy resumes.
 #   Undo: oc -n "$NAMESPACE" delete job/rp-moodledata-copy configmap/rp-moodledata-copy-list. The target PVC belongs to
@@ -66,7 +69,7 @@ spec:
       volumes:
         - name: legacy
           persistentVolumeClaim:
-            claimName: moodle-data
+            claimName: ${SOURCE_PVC}
             readOnly: true
         - name: target
           persistentVolumeClaim:

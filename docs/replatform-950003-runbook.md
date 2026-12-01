@@ -849,6 +849,40 @@ Now:
 the fixture's own. The fresh pods passed every check again. `legacy-unchanged.sh 950003-dev passc-test-legacy` passed
 after the build and again after the pod replacement.
 
+**Set B step 3: test's data in `dev-pass-c` on test's build (2026-12-01, 18:24Z to 19:40Z; owner's go, both gates
+approved by the owner).**
+- **The local conversion** (`local-pipeline.sh test all`) used test's own code, which equals the recovery package file
+  for file. It took 89 s:
+  - every version matches: core `2024100711.03`, and 455 plugins in both code and database;
+  - the 196 reviewed extra tables and the trigger were dropped;
+  - E7 on the copy changed only the documented hashes;
+  - no NULL needed filling;
+  - `tool_dbtransfer` took 52 s; 511 tables and 302,965 rows are identical to the source;
+  - `compare-local.sh test forward`: only D6's three tables and `log_display`, as in Pass B.
+- **Before the install:**
+  - `chart-storage-budget.sh`: `dev-pass-c` claims 23 GiB, 29.1 GiB with the fixture, against 28.6 GiB free (which
+    already counted the fixture's 6.1);
+  - `check-collisions.sh`: one finding, Pass B's own M2 policy (`psa-moodle-to-elm-mock`), whose purpose is to select
+    the release's php and cron. It stays inert while outbound is off;
+  - no chart NetworkPolicy selects the fixture's pods.
+- **`bootstrap` (run 46714365911), then the load:**
+  - the moodledata copy Job read the fixture's `fx-test-data` read-only (`SOURCE_PVC`, new). 7,232 files are intact; the
+    9 missing are test's own, as known; no file has a wrong size or SHA-1; `secret/` and the API-test state are
+    identical;
+  - `psa-moodle-known-gaps` holds those 9;
+  - `pg_restore` took 4 s in one transaction, then the backup role's grants were checked;
+  - 511 tables and 302,965 rows equal the local conversion's;
+  - the referenced list equals the dump's but for one `local_githubsync` `assets` file, which E7 removes on the copy.
+    Test's window follows E7 on test, so its dump won't have this difference.
+- **`precommit` (run 46724581918):**
+  - the version check passed;
+  - every outbound-guard value is correct, and the cache configuration is Valkey's;
+  - the site is in web maintenance (test's database came that way) and has no sessions;
+  - caches were purged, and the search index rebuilt in full (24 areas, 2,943 documents);
+  - the encryption canary decrypts with test's key;
+  - the temporary Route admits only the reviewer addresses, and serves `X-PSA-Stack: psa-moodle`;
+  - legacy dev is unchanged and the fixture still runs.
+
 **Dev's binlogs:** the purge and the corrected expiry are in §9 "Isolated legacy fixture". The S16 gate, run again
 before the build, is clear for test → dev.
 
@@ -1768,6 +1802,8 @@ which happens as its own approved step.
   Any difference not on the list is a no-go.
 - **moodledata copy (O1):** `referenced-files.sql` lists the distinct `contenthash` values in `files` (excluding `.`).
   `moodledata-copy-job.yaml` mounts the legacy PVC **read-only** and copies `filedir` with `rsync --files-from=<that list>`.
+  The source is `SOURCE_PVC`: legacy's `moodle-data`, or in Pass C the fixture's `fx-<target>-data`, which holds the
+  target's verified copy.
   Durable dataroot items (RB07) go per `dataroot-inventory.md`:
   - `lang/` is copied;
   - `secret/` is copied, so values encrypted with Moodle's key stay readable;
@@ -2205,6 +2241,10 @@ created with `--internal`, so it has no route to the internet.
       The return tooling finds the fixture only through that bundle.
     - a moodledata PVC of about 4 GiB with the target's referenced files, `secret/`, and `lang/` when the target has files
       there (test's and prod's `lang/` are empty: their language customisations live in `tool_customlang`);
+    - `psaelmsync_apitest_state.json`, the inventory's other durable item (`dataroot-inventory.md`):
+      - test's copy missed it, so on 2026-12-01 it was read from test and written to the fixture, checked by SHA-256 and
+        mode;
+      - prod's copy takes it as its own chunk.
     - no public Route; at most a restricted temporary Route for reviewer addresses (S15). Reviewers sign in with the local
       admin account, because SSO is registered only for the target's own hostnames;
     - an egress NetworkPolicy that selects only the fixture's pods and allows DNS and legacy dev's Galera pods on port
