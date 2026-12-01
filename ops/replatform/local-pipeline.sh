@@ -9,7 +9,7 @@
 #     env:  prod | test | dev
 #     step: start-mariadb | load (DUMP=<file.sql.gz>) | prepare-code | schema-check | clean-source | e7-uninstall |
 #           normalise-nulls | version-check | start-postgres | migrate | counts | dump | reverse | reverse-counts |
-#           load-pg (DUMP=<new stack pg_dump -Fc>) | reverse-version-check (LEGACY_NS=<legacy namespace>) |
+#           load-pg (DUMP=<new stack pg_dump -Fc>) | reverse-version-check (LEGACY_NS=<ns>; LEGACY_TARGET=<fixture> in Pass C) |
 #           all (prepare-code through dump)
 #
 # Expects (made by the operator, see the runbook):
@@ -275,15 +275,19 @@ reverse_version_check() {
   # legacy. A plugin in legacy's code but not in the returned data (E7 not yet done on that legacy, as in dev) makes
   # legacy report an upgrade pending after the switch, and cron refuses to run. Reads only the version.php files from a
   # legacy php pod (read-only), then compares them with version-compare.php, allowing nothing.
+  # V1504: the legacy is LEGACY_TARGET's (legacy-target.sh): legacy's own php, or a Pass C fixture's, whose code is the
+  # target's own release (test 2024100711.03, prod .04), never legacy dev's 2024100715.
   local ns=${LEGACY_NS:?set LEGACY_NS=<legacy namespace>} vc="$WORK/legacy-versions-$ENV_NAME"
+  . "$HERE/legacy-target.sh"
+  lt_resolve "$ns"
   [ -n "$WORK" ] && rm -rf "$vc" && mkdir -p "$vc"
-  oc exec -n "$ns" deploy/php -c php -- sh -c 'cd /var/www/html && find . -name version.php | tar -cf - -T -' \
-    | tar -C "$vc" -xf - || { log "STOP: could not read legacy's version files from $ns"; exit 1; }
+  oc exec -n "$ns" "deploy/$LT_PHP" -c "$LT_PHP_CONTAINER" -- sh -c "cd $LT_CODE && find . -name version.php | tar -cf - -T -" \
+    | tar -C "$vc" -xf - || { log "STOP: could not read legacy's version files from $ns ($LT_NAME, deploy/$LT_PHP)"; exit 1; }
   podman run --rm --network "$NET" --platform linux/arm64 -v "$vc:/code:ro" -v "$HERE/version-compare.php:/vc.php:ro" \
     -e SRC_DBHOST="$RETURN" -e SRC_DBUSER=root -e SRC_DBPASS="$PASS" -e SRC_DBNAME=moodle_bailout "$IMAGE" php /vc.php /code \
     > "$LOGS/reverse-version-$ENV_NAME.txt" 2>&1 \
-    || { log "STOP: legacy's code ($ns) and the returned data disagree: $(tail -n +2 "$LOGS/reverse-version-$ENV_NAME.txt" | tr '\n' ' ')"; exit 1; }
-  log "legacy's code ($ns) and moodle_bailout: $(tail -1 "$LOGS/reverse-version-$ENV_NAME.txt") ($(head -1 "$LOGS/reverse-version-$ENV_NAME.txt"))"
+    || { log "STOP: legacy's code ($ns, $LT_NAME) and the returned data disagree: $(tail -n +2 "$LOGS/reverse-version-$ENV_NAME.txt" | tr '\n' ' ')"; exit 1; }
+  log "legacy's code ($ns, $LT_NAME) and the returned data: $(tail -1 "$LOGS/reverse-version-$ENV_NAME.txt") ($(head -1 "$LOGS/reverse-version-$ENV_NAME.txt"))"
 }
 
 dump() {

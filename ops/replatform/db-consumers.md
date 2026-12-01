@@ -16,6 +16,11 @@ because legacy objects differ between namespaces.
 Application account: `moodle` (Galera's `MARIADB_USER`). The return grants it `moodle_bailout.*` and revokes that grant on
 undo.
 
+**A Pass C fixture's consumers** are its target bundle's, not this table's (`targets/fixture-<target>.env`, V1504):
+`fx-<target>-php` and `fx-<target>-cron` (env `DB_NAME` from the fixture's own Secret), with the fixture's own account
+`moodle_fx_<target>` and return database `moodle_fx_<target>_bailout`. A fixture has no database backup and no health
+monitor. The tools take legacy's rows above from `targets/legacy.env`, so a change here means a change there too.
+
 Not consumers, checked: `web` (nginx, no database), `redis-proxy`, `maintenance-message`. Legacy dev also has leftover
 Services from older deployments (`db`, `mysql`, `mysql-read`, `mariadb-101-rhel7`, `moodle-bitnami-mariadb`, `moodle`);
 before each window, confirm none of them has endpoints serving Moodle.

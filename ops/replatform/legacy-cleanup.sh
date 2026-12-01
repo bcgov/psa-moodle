@@ -6,6 +6,8 @@
 #
 #   RETURN_ID=<id> TARGET=galera:<ns>/<galera pod> legacy-cleanup.sh <namespace> [--apply]
 #
+# The names below are legacy's own. Every one comes from the return's legacy target (legacy-target.sh, bound in its
+# record; V1504), so a return into a Pass C fixture cleans up the fixture's php, cron, accounts and databases only.
 # Refused outright: a committed return (its database is legacy's live database; retiring it is a separately planned
 # change with its own backup), and, on every run, a legacy that verify-legacy-fenced.sh doesn't prove fenced (a Route
 # that reaches legacy means it may be serving: switching it back would put users on the frozen copy).
@@ -41,13 +43,16 @@ umask 077
 done_step() { grep -q "^- \[x\] step $1 " "$PENDING"; }
 mark() { printf -- '- [x] step %s %s (%s)\n' "$1" "$2" "$(date -u +%FT%TZ)" >> "$PENDING"; rg_event "cleanup step=$1 done"; }
 stop() { printf -- '- [ ] step %s blocked: %s (%s)\n' "$1" "$2" "$(date -u +%FT%TZ)" >> "$PENDING"; echo "STOPPED at step $1: $2; later steps wait" >&2; exit 1; }
-php_pod() { oc get pods -n "$NS" -l deployment=php --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
+php_pod() {  # a running pod of the target's php (V1504: legacy's `deployment=php` was written in here)
+  local sel; sel=$(lt_selector_of "$LT_PHP" 2>/dev/null) || return 1
+  oc get pods -n "$NS" -l "$sel" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null
+}
 # drain <step> <quiet seconds needed> <max 5-second polls>: no app connection on any node and no legacy cron pod.
 drain() {
   local q=0 csel
   for _ in $(seq 1 "$3"); do
     busy=$(app_connections "$APP_USER") || stop "$1" "could not count connections on every Galera node"
-    csel=$(oc get deploy cron -n "$NS" -o json | jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')
+    csel=$(lt_selector_of "$LT_CRON") || stop "$1" "could not read deploy/$LT_CRON's selector"
     cron=$(oc get pods -n "$NS" -l "$csel" --no-headers 2>/dev/null | wc -l | tr -d ' ')
     if [ "$busy" = 0 ] && [ "$cron" = 0 ]; then q=$((q + 5)); else q=0; fi
     [ "$q" -ge "$2" ] && return 0
@@ -73,14 +78,14 @@ if ! done_step 1; then
   pod=$(php_pod) || true
   [ -n "$pod" ] || stop 1 "no running legacy php pod"
   admin_sql -N -B -e 'SELECT 1' >/dev/null 2>&1 || stop 1 "Galera unreachable"
-  oc exec -n "$NS" "$pod" -c php -- php /var/www/html/admin/cli/maintenance.php --enable || stop 1 "maintenance.php failed"
+  oc exec -n "$NS" "$pod" -c "$LT_PHP_CONTAINER" -- php "$LT_CODE/admin/cli/maintenance.php" --enable || stop 1 "maintenance.php failed"
   drain 1 60 180 || stop 1 "legacy did not drain within 15 minutes (connections=$busy cron pods=$cron)"
   mark 1 "maintenance on, drained"
 else
   # Resuming: prove again that nothing has started since (V1006).
   pod=$(php_pod) || true
   [ -n "$pod" ] || stop 2 "resuming: no running legacy php pod to check maintenance"
-  oc exec -n "$NS" "$pod" -c php -- test -f /var/www/moodledata/climaintenance.html || stop 2 "resuming: legacy maintenance is off"
+  oc exec -n "$NS" "$pod" -c "$LT_PHP_CONTAINER" -- test -f "$LT_DATA/climaintenance.html" || stop 2 "resuming: legacy maintenance is off"
   drain 2 15 12 || stop 2 "resuming: legacy is not quiet (connections=$busy cron pods=$cron)"
 fi
 

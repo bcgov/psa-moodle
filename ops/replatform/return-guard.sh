@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # Return guard (replatform runbook §14; review V1501): a return's identity, its durable state, and the FRESH proof required
-# before anything creates, hands over or drops the return database `moodle_bailout`. Fail-closed: a read that fails, an
-# object that names the database, a terminating pod or any mismatch means STOP, and nothing is changed.
+# before anything creates, hands over or drops the return database (legacy's `moodle_bailout`). Fail-closed: a read that
+# fails, an object that names the database, a terminating pod or any mismatch means STOP, and nothing is changed.
 #
-#   TARGET=<t> return-guard.sh new <namespace> <capture> <frozen-checksum file>   §14.0: start a return; prints RETURN_ID
+#   TARGET=<t> [LEGACY_TARGET=<target>] return-guard.sh new <namespace> <capture> <frozen-checksum file>
+#                                                       §14.0: start a return; prints RETURN_ID
 #   RETURN_ID=<id> TARGET=<t> return-guard.sh status    the record, the journal and the database's tag (read-only)
 #   RETURN_ID=<id> TARGET=<t> return-guard.sh check     the fresh proof a drop would need, nothing changed (read-only)
 #   RETURN_ID=<id> TARGET=<t> return-guard.sh commit    §14.8, before unrestrict-routes.sh: legacy runs on the returned
 #                                                       database from now on; abort and clean-up refuse it for good
 #   RETURN_ID=<id> TARGET=<t> return-guard.sh close     end a return that was never handed over and whose database is gone
 #
-# TARGET is as in rp-mariadb-target.sh (galera:<ns>/<pod> or local:<container>).
+# TARGET is as in rp-mariadb-target.sh (galera:<ns>/<pod> or local:<container>). LEGACY_TARGET is the legacy returned
+# into (legacy-target.sh, review V1504): legacy's own objects by default, or a Pass C fixture, which is required by name
+# in a namespace holding one. It decides the return database, the import account, the application account, the frozen
+# database, the consumers and the backup. Afterwards the return's record decides, and a different LEGACY_TARGET is refused.
 #
 # Identity. `new` writes a private record, ~/Moodle/private-backups/returns/<RETURN_ID>/record.env (read-only once
-# written), binding: the cluster (API server), the workload namespace, the database server (TARGET's Galera namespace or
-# local container), the capture (SHA-256 of its SHA256SUMS), the frozen-checksum record (SHA-256) and, from the first
-# import, the dump (SHA-256). Every script that uses the return checks every binding first; RETURN_ID replaces CAPTURE.
-# One return at a time per database server, because the return database's name is fixed.
+# written), binding: the cluster (API server), the workload namespace, the legacy target (its name and the bundle's
+# SHA-256), the database server (TARGET's Galera namespace or local container), the capture (SHA-256 of its SHA256SUMS,
+# and the capture must be the target's), the frozen-checksum record (SHA-256) and, from the first import, the dump
+# (SHA-256). Every script that uses the return checks every binding first; RETURN_ID replaces CAPTURE and LEGACY_TARGET.
+# One open return at a time per return database on a server: its name is fixed per target.
 #
 # State. An append-only journal (events.log) and, durably on the database server itself, the database's COMMENT:
 #   psa-return id=<RETURN_ID> attempt=<n> nonce=<16 hex> state=<loading|loaded|handover|live>
@@ -35,7 +40,7 @@
 #                database; Secrets are read only to test for the name, never printed
 #   mounted      each running pod that mounts a database-selecting ConfigMap (db-consumers.md; the backup mounts its
 #                file with subPath, which never follows the ConfigMap) sees a file that doesn't name it
-#   fence        verify-legacy-fenced.sh passes, and legacy's application account has no connection on any node
+#   fence        verify-legacy-fenced.sh passes for the target, and its application account has no connection on any node
 #   connections  on EVERY node: none with the database as default, none by the import account
 #   privileges   no account but the import account holds a privilege that applies to the database
 #   Galera       every node Primary and Synced
@@ -47,12 +52,18 @@ set -o pipefail
 
 RG_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RG_ROOT=${RG_ROOT:-$HOME/Moodle/private-backups/returns}
-RG_DB=moodle_bailout
-RG_IMPORT_USER=moodle_bailout_import
-RG_DB_CONFIGMAPS=${RG_DB_CONFIGMAPS:-moodle-db-backup-storage-config}
+. "$RG_HERE/legacy-target.sh"
+# The names below come from the legacy target (rg_target_vars), never from the environment: set by rg_new and rg_load.
+RG_DB=""; RG_IMPORT_USER=""; RG_DB_CONFIGMAPS=""
 RG_TAG_RE='^present psa-return id=([a-z0-9-]+-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}) attempt=([0-9]+) nonce=([0-9a-f]{16}) state=(loading|loaded|handover|live)$'
 
 rg_die() { echo "RETURN GUARD: $*" >&2; exit 1; }
+rg_target_vars() {  # after lt_use / lt_resolve: the return's names are the target's
+  RG_DB=$LT_RETURN_DB; RG_IMPORT_USER=$LT_IMPORT_USER; RG_DB_CONFIGMAPS=$LT_BACKUP_CM
+}
+_rg_need() {  # every name-matching check needs the target's names: an empty one would match everything
+  [ -n "$RG_DB" ] && [ -n "$RG_IMPORT_USER" ] || { echo "return guard: no legacy target loaded" >&2; return 1; }
+}
 rg_sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 rg_get() { sed -n "s/^$1=//p" "$RG_REC" | head -1; }
 rg_event() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$RG_LOG"; }
@@ -69,6 +80,7 @@ rg_attempt() {  # "<n> <nonce>" of the latest import attempt in the journal ("0 
 }
 rg_tag() {  # "absent", or "present <comment>"; fails if the server can't be read
   local out
+  _rg_need || return 1
   out=$(admin_sql -N -B -e "SELECT CONCAT('present ', SCHEMA_COMMENT) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$RG_DB'") || return 1
   if [ -z "$out" ]; then echo absent; else echo "$out"; fi
 }
@@ -87,14 +99,23 @@ rg_set_tag() {  # <state> <attempt> <nonce>, then read it back
 # rg_load: RETURN_ID must name a record whose every binding matches this context. Sets RG_DIR, RG_REC, RG_LOG, RG_NS,
 # RG_APP_USER, RG_FROZEN, RG_FROZEN_DB, RG_CAPTURE; exports CAPTURE (refusing a different one given by hand).
 rg_load() {
-  local scope server cap pod gns
+  local scope server cap pod gns tname
   [ -n "${RETURN_ID:-}" ] || rg_die "RETURN_ID is required (return-guard.sh new prints it)"
   [[ "$RETURN_ID" =~ ^[a-z0-9-]+-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$ ]] || rg_die "malformed RETURN_ID: $RETURN_ID"
   RG_DIR="$RG_ROOT/$RETURN_ID"; RG_REC="$RG_DIR/record.env"; RG_LOG="$RG_DIR/events.log"
   [ -f "$RG_REC" ] && [ -f "$RG_LOG" ] || rg_die "no record of return $RETURN_ID under $RG_ROOT"
   ! grep -qvE '^[A-Z_]+=[^[:space:]]*$' "$RG_REC" || rg_die "record $RG_REC is malformed"
   [ "$(rg_get RETURN_ID)" = "$RETURN_ID" ] || rg_die "record $RG_REC names another return"
+  tname=$(rg_get TARGET_NAME)
+  [ -n "$tname" ] || rg_die "record $RG_REC names no legacy target (made before V1504): finish or close it with the tools of that time"
+  [ -z "${LEGACY_TARGET:-}" ] || [ "$LEGACY_TARGET" = "$tname" ] \
+    || rg_die "return $RETURN_ID is into target $tname, not LEGACY_TARGET=$LEGACY_TARGET"
+  lt_use "$tname"
+  [ "$LT_SUM" = "$(rg_get TARGET_SUM)" ] || rg_die "target $tname's bundle has changed since the return began"
+  rg_target_vars
   [ "$(rg_get DB)" = "$RG_DB" ] && [ "$(rg_get IMPORT_USER)" = "$RG_IMPORT_USER" ] || rg_die "record names another database or import account"
+  [ "$(rg_get APP_USER)" = "$LT_APP_USER" ] && [ "$(rg_get FROZEN_DB)" = "$LT_DB" ] \
+    || rg_die "record's application account or frozen database is not target $tname's"
   scope=$(rg_scope) || rg_die "TARGET must be galera:<ns>/<pod> or local:<container>"
   [ "$scope" = "$(rg_get SCOPE)" ] || rg_die "TARGET's server ($scope) is not this return's ($(rg_get SCOPE))"
   server=$(oc whoami --show-server) || rg_die "could not read the cluster identity (oc whoami --show-server)"
@@ -157,6 +178,7 @@ def cs: (.containers // []) + (.initContainers // []) + (.ephemeralContainers //
 
 rg_consumers() {  # <namespace>: prints one line per object that names the database; 1 if anything can't be read
   local ns=$1 objs dcs apis cms scan s sj flagged="[]"
+  _rg_need || return 1
   objs=$(oc get deploy,sts,ds,rs,rc,cronjob,job,pods -n "$ns" -o json) || return 1
   apis=$(oc api-resources --api-group=apps.openshift.io -o name) || return 1
   if grep -q '^deploymentconfigs' <<< "$apis"; then
@@ -185,6 +207,7 @@ rg_mounted_configs() {  # <namespace>: the running pods whose mounted database c
 rg_mounted_list() {  # <namespace>: "Pod/<name>:<path><TAB>yes|no" (names the database?) for every running pod's mount of a
   # database-selecting ConfigMap (db-consumers.md), read inside the pod; 1 if a read fails
   local ns=$1 mounts pod c path out
+  _rg_need || return 1
   mounts=$(oc get pods -n "$ns" -o json | jq -r --arg cms " $RG_DB_CONFIGMAPS " '.items[]
     | select(.status.phase == "Running" and .metadata.deletionTimestamp == null)
     | .metadata.name as $p | (.spec.volumes // []) as $v | .spec.containers[] | .name as $c | (.volumeMounts // [])[]
@@ -206,7 +229,7 @@ rg_prove_disuse() {
   local mode=$1 fail=0 tag state named res n others allowed="" waited=0 limit=0
   _rg_ok() { printf '   ok    %s\n' "$*"; }
   _rg_no() { printf '   FAIL  %s\n' "$*"; fail=1; }
-  echo "== fresh proof ($mode): $RG_DB on $(rg_scope), namespace $RG_NS, return $RETURN_ID"
+  echo "== fresh proof ($mode): $RG_DB on $(rg_scope), namespace $RG_NS, target $LT_NAME, return $RETURN_ID"
 
   if rg_has committed; then _rg_no "the journal records the commit: $RG_DB is legacy's live database"; fi
   if tag=$(rg_tag); then
@@ -237,11 +260,11 @@ rg_prove_disuse() {
   else _rg_no "could not read every workload, pod, ConfigMap and referenced Secret"; fi
 
   if res=$(rg_mounted_configs "$RG_NS"); then
-    if [ -z "$res" ]; then _rg_ok "running pods' mounted database configuration ($RG_DB_CONFIGMAPS) doesn't name $RG_DB"
+    if [ -z "$res" ]; then _rg_ok "running pods' mounted database configuration (${RG_DB_CONFIGMAPS:-none in target $LT_NAME}) doesn't name $RG_DB"
     else _rg_no "mounted configuration still names $RG_DB: $(tr '\n' ' ' <<< "$res")"; fi
   else _rg_no "could not read a running pod's mounted database configuration"; fi
 
-  if res=$("$RG_HERE/verify-legacy-fenced.sh" "$RG_NS" 2>&1); then _rg_ok "legacy fenced: no Route reaches it, cron 0, no Moodle Job"
+  if res=$("$RG_HERE/verify-legacy-fenced.sh" "$RG_NS" 2>&1); then _rg_ok "legacy ($LT_NAME) fenced: no Route reaches it, cron 0, no Moodle Job"
   else _rg_no "legacy not fenced: $(grep -E '^FAIL|rror' <<< "$res" | head -3 | tr '\n' ' ')"; fi
   if n=$(app_connections "$RG_APP_USER"); then
     if [ "$n" = 0 ]; then _rg_ok "$RG_APP_USER: no connection on any node"; else _rg_no "$RG_APP_USER: $n connection(s), legacy is not drained"; fi
@@ -302,16 +325,19 @@ rg_new() {  # <namespace> <capture> <frozen-checksum file>
   [[ "$ns" =~ ^[a-z0-9-]+$ ]] && [[ "$capture" =~ ^[A-Za-z0-9._-]+$ ]] || rg_die "namespace or capture name has unexpected characters"
   [[ "$frozen" =~ ^/[^[:space:]]+$ ]] || rg_die "give the frozen-checksum record as an absolute path without spaces"
   scope=$(rg_scope) || rg_die "TARGET must be galera:<ns>/<pod> or local:<container>"
+  lt_resolve "$ns"
+  rg_target_vars
   cap="$HOME/Moodle/private-backups/state-$ns-$capture"
   [ -f "$cap/SHA256SUMS" ] && (cd "$cap" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) \
     || rg_die "no intact capture at $cap (state-capture.sh $ns $capture first)"
+  [ "$(lt_capture_target "$cap")" = "$LT_NAME" ] || rg_die "capture $capture is target $(lt_capture_target "$cap")'s, not $LT_NAME's"
   [ -s "$frozen" ] || rg_die "no frozen-checksum record at $frozen (frozen-checksums.sh record first)"
   server=$(oc whoami --show-server) || rg_die "could not read the cluster identity"
   for r in "$RG_ROOT"/*/record.env; do
     [ -f "$r" ] || continue
-    [ "$(sed -n 's/^SCOPE=//p' "$r")" = "$scope" ] || continue
+    [ "$(sed -n 's/^SCOPE=//p' "$r")" = "$scope" ] && [ "$(sed -n 's/^DB=//p' "$r")" = "$RG_DB" ] || continue
     awk '$2 == "closed" || $2 == "committed" {f = 1} END {exit !f}' "$(dirname "$r")/events.log" \
-      || rg_die "return $(basename "$(dirname "$r")") on $scope is still open: finish it first (legacy-cleanup.sh, or return-guard.sh close)"
+      || rg_die "return $(basename "$(dirname "$r")") into $RG_DB on $scope is still open: finish it first (legacy-cleanup.sh, or return-guard.sh close)"
   done
   tag=$(rg_tag) || rg_die "could not read the database server"
   [ "$tag" = absent ] || rg_die "$RG_DB already exists on $scope (${tag#present }); it isn't this return's: find out whose it is"
@@ -320,11 +346,12 @@ rg_new() {  # <namespace> <capture> <frozen-checksum file>
   id="$ns-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 2)"
   dir="$RG_ROOT/$id"
   ( umask 077; mkdir -p "$dir"
-    printf '%s\n' "RETURN_ID=$id" "SERVER=$server" "NS=$ns" "SCOPE=$scope" "DB=$RG_DB" "IMPORT_USER=$RG_IMPORT_USER" \
-      "APP_USER=${APP_USER:-moodle}" "FROZEN_DB=${FROZEN_DB:-moodle}" "CAPTURE=$capture" "CAPTURE_SUM=$(rg_sha "$cap/SHA256SUMS")" \
-      "FROZEN=$frozen" "FROZEN_SUM=$(rg_sha "$frozen")" "CREATED=$(date -u +%FT%TZ)" > "$dir/record.env"
+    printf '%s\n' "RETURN_ID=$id" "SERVER=$server" "NS=$ns" "SCOPE=$scope" "TARGET_NAME=$LT_NAME" "TARGET_SUM=$LT_SUM" \
+      "DB=$RG_DB" "IMPORT_USER=$RG_IMPORT_USER" "APP_USER=$LT_APP_USER" "FROZEN_DB=$LT_DB" "CAPTURE=$capture" \
+      "CAPTURE_SUM=$(rg_sha "$cap/SHA256SUMS")" "FROZEN=$frozen" "FROZEN_SUM=$(rg_sha "$frozen")" "CREATED=$(date -u +%FT%TZ)" \
+      > "$dir/record.env"
     chmod 400 "$dir/record.env"
-    printf '%s created ns=%s scope=%s capture=%s\n' "$(date -u +%FT%TZ)" "$ns" "$scope" "$capture" > "$dir/events.log" )
+    printf '%s created ns=%s scope=%s target=%s capture=%s\n' "$(date -u +%FT%TZ)" "$ns" "$scope" "$LT_NAME" "$capture" > "$dir/events.log" )
   echo "$id"
 }
 

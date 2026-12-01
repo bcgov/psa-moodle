@@ -3,6 +3,11 @@
 #
 #   state-restore.sh <namespace> <name> [<helm release of the new stack>] [--apply]
 #
+# The capture's own target (legacy-target.sh, V1504; captures from before V1504 are legacy's) decides which php,
+# maintenance paths and cron workers are used; LEGACY_TARGET, if given, must be that target, and the target's bundle
+# must be the one the capture recorded. A capture only holds its target's objects, so a fixture's restore can't touch
+# legacy dev, nor the reverse.
+#
 # Without --apply it is a dry run: it compares the capture with the cluster and prints each difference and the command
 # that would fix it. With --apply it runs those commands, then compares again and fails unless the namespace now matches
 # the capture. Every change needs its own approval (CLAUDE.md).
@@ -19,10 +24,12 @@
 # For example RESTORE_SCOPE=routes when abandoning a return, RESTORE_SCOPE=env,configmaps in bailout-unswitch.sh.
 #
 # Order (V1005, S14): ingress stays where it is until legacy is back in its captured maintenance state.
-#   1. container env and ConfigMaps;  2. replicas, except cron workers (CRON_WORKLOADS, default Deployment/cron);
+#   1. container env and ConfigMaps;  2. replicas, except cron workers (CRON_WORKLOADS, default the target's cron);
 #   3. wait for legacy php;  4. maintenance mode, switching without an unprotected interval;
 #   5. cron workers' replicas and CronJob suspend flags;  6. Routes, last.
 set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/legacy-target.sh"
 NS=${1:?namespace}
 NAME=${2:?capture name}
 REL=""
@@ -33,13 +40,20 @@ done
 CAP="$HOME/Moodle/private-backups/state-$NS-$NAME"
 [ -d "$CAP" ] || { echo "no capture $CAP" >&2; exit 1; }
 (cd "$CAP" && shasum -a 256 -c SHA256SUMS >/dev/null) || { echo "capture checksums do not match" >&2; exit 1; }
+CAPTARGET=$(lt_capture_target "$CAP")
+[ -z "${LEGACY_TARGET:-}" ] || [ "$LEGACY_TARGET" = "$CAPTARGET" ] \
+  || { echo "capture '$NAME' is target $CAPTARGET's, not LEGACY_TARGET=$LEGACY_TARGET's: nothing done" >&2; exit 1; }
+lt_use "$CAPTARGET"
+capsum=$(sed -n 's/^target_sum: //p' "$CAP/meta.txt" | head -1)
+[ -z "$capsum" ] || [ "$capsum" = "$LT_SUM" ] \
+  || { echo "target $LT_NAME's bundle has changed since capture '$NAME' was taken: nothing done" >&2; exit 1; }
 [ -n "${RESTORE_SCOPE:-}" ] || { echo "RESTORE_SCOPE is required: all, or a list of replicas,env,cronjobs,configmaps,routes,maintenance" >&2; exit 2; }
 [ "$RESTORE_SCOPE" = all ] && RESTORE_SCOPE=replicas,env,cronjobs,configmaps,routes,maintenance
 for x in ${RESTORE_SCOPE//,/ }; do
   case "$x" in replicas|env|cronjobs|configmaps|routes|maintenance) ;; *) echo "unknown RESTORE_SCOPE item: $x" >&2; exit 2 ;; esac
 done
 SCOPE=",$RESTORE_SCOPE,"
-CRON_WORKLOADS=" ${CRON_WORKLOADS:-Deployment/cron} "
+CRON_WORKLOADS=" ${CRON_WORKLOADS:-Deployment/$LT_CRON} "
 in_scope() { [[ "$SCOPE" == *",$1,"* ]]; }
 TMP=$(mktemp -d "$HOME/Moodle/private-backups/.restore-XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 changes=0
@@ -121,7 +135,7 @@ in_scope replicas && replicas_step other
 # BEFORE cron and Routes, so nothing reopens on a state that isn't the captured one (review V1503).
 stop_before_ingress() { echo "STOP: $1. Cron and Routes were NOT restored." >&2; exit 1; }
 if [ "$APPLY" -eq 1 ] && in_scope maintenance && in_scope replicas; then
-  oc rollout status deploy/php -n "$NS" --timeout=10m || stop_before_ingress "legacy php did not finish rolling out"
+  oc rollout status "deploy/$LT_PHP" -n "$NS" --timeout=10m || stop_before_ingress "legacy php ($LT_PHP) did not finish rolling out"
 fi
 
 # 4. Legacy maintenance mode. Needs legacy php running; in a dry run that is reported, never guessed, and with --apply
@@ -130,13 +144,13 @@ fi
 # never --disable in between. After an apply, the mode must read back as captured.
 wantfile=$(jq -r .climaintenance_file "$CAP/maintenance.json"); wantset=$(jq -r .maintenance_enabled "$CAP/maintenance.json")
 if in_scope maintenance && [ "$wantfile" != "null" ]; then
-  if [ "$(oc get deploy php -n "$NS" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" = "" ]; then
+  if [ "$(oc get deploy "$LT_PHP" -n "$NS" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" = "" ]; then
     [ "$APPLY" -eq 1 ] && stop_before_ingress "maintenance can't be restored: legacy php is not ready or unreadable (captured file=$wantfile setting=$wantset)"
     echo "SKIP  maintenance: legacy php not ready (captured file=$wantfile setting=$wantset)"; changes=$((changes + 1))
   else
-    mphp() { oc exec -n "$NS" deploy/php -c php -- php /var/www/html/admin/cli/maintenance.php "$@"; }
-    readfile() { oc exec -n "$NS" deploy/php -c php -- sh -c 'test -f /var/www/moodledata/climaintenance.html && echo true || echo false'; }
-    readset() { oc exec -n "$NS" deploy/php -c php -- php /var/www/html/admin/cli/cfg.php --name=maintenance_enabled 2>/dev/null | tail -1; }
+    mphp() { oc exec -n "$NS" "deploy/$LT_PHP" -c "$LT_PHP_CONTAINER" -- php "$LT_CODE/admin/cli/maintenance.php" "$@"; }
+    readfile() { oc exec -n "$NS" "deploy/$LT_PHP" -c "$LT_PHP_CONTAINER" -- sh -c "test -f $LT_DATA/climaintenance.html && echo true || echo false"; }
+    readset() { oc exec -n "$NS" "deploy/$LT_PHP" -c "$LT_PHP_CONTAINER" -- php "$LT_CODE/admin/cli/cfg.php" --name=maintenance_enabled 2>/dev/null | tail -1; }
     havefile=$(readfile); haveset=$(readset)
     if [ "$wantfile" != "$havefile" ] || [ "$wantset" != "$haveset" ]; then
       if [ "$wantfile" = true ]; then
@@ -144,7 +158,7 @@ if in_scope maintenance && [ "$wantfile" != "null" ]; then
       elif [ "$wantset" != "0" ] && [ -n "$wantset" ]; then
         [ "$haveset" = 1 ] || do_cmd "maintenance $havefile/$haveset -> web: set it first" mphp --enableold
         [ "$havefile" = true ] && do_cmd "maintenance -> web: then remove the CLI file" \
-          oc exec -n "$NS" deploy/php -c php -- rm -f /var/www/moodledata/climaintenance.html
+          oc exec -n "$NS" "deploy/$LT_PHP" -c "$LT_PHP_CONTAINER" -- rm -f "$LT_DATA/climaintenance.html"
       else
         do_cmd "maintenance $havefile/$haveset -> off" mphp --disable
       fi

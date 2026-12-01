@@ -758,6 +758,7 @@ The independent review is in [replatform-950003-v15-review.md](replatform-950003
 | **V1501 (blocker)** <ul><li>`--abort` and the clean-up dropped `moodle_bailout` without proving it was theirs or unused.</li><li>A retry could reuse an old record.</li><li>Clean-up progress was keyed by namespace.</li><li>A committed return's database looked disposable.</li></ul> | `return-guard.sh`: <ul><li>a `RETURN_ID` bound to the cluster, namespace, Galera, capture, checksum record and dump;</li><li>state kept on the database itself (`COMMENT`), tagged `handover` before anything is granted and `live` by `commit`;</li><li>a fresh proof before every import and drop, and the drop re-checks the tag in the same session.</li></ul> Also: `legacy-cleanup.sh` keeps progress per return and refuses an unfenced legacy; `unrestrict-routes.sh` won't open legacy on `moodle_bailout` before the commit. No force flag. `RETURN_ID` replaces `CAPTURE` for the switch and the clean-up | **Locally, 118 checks:** <ul><li>a paused live `moodle_bailout`;</li><li>stale progress and marks;</li><li>failed reads: pods, a Secret, the backup's mount, the database;</li><li>partially restored consumers: a template, a running pod, the backup's mounted file, a leftover grant;</li><li>ownership, bindings, the commit gate.</li></ul> **Read-only against dev:** nothing names it; all 5 Galera nodes Primary and Synced. **Galera's drop path: Set A drill 4** | §14.0, §14.3, §14.6, §14.8, §14 Abandon; `return-guard.sh`, `bailout-import.sh`, `bailout-switch.sh`, `legacy-cleanup.sh`, `unrestrict-routes.sh`, `test-return-guard.sh` |
 | **V1503 (major)** <ul><li>The switch back ignored every restore error, proved only php and cron, and then revoked the grant.</li><li>The switch's backup retarget could match nothing and still succeed.</li><li>The php proof stopped waiting without failing.</li><li>A restore could skip maintenance yet still reopen cron and Routes.</li></ul> | <ul><li>`state-restore.sh` stops on read or apply errors and before cron and Routes when php or maintenance is unresolved, and compares again after applying.</li><li>`bailout-unswitch.sh` accepts only "matches" or "differences" from a dry run, rolls out, and proves every consumer before revoking: php in every pod, the cron probe, nothing naming `moodle_bailout`, the running backup's target.</li><li>The switch needs exactly one target line, reads it back and sees it in the restarted pod; a re-run carries on.</li><li>`prove_php` fails if a pod is still terminating.</li></ul> | **Locally, 48 more checks**, against a fake cluster whose pods follow their Deployments: <ul><li>failed reads and patches;</li><li>a patch that doesn't take;</li><li>a stale backup mount;</li><li>a consumer outside the capture;</li><li>a pod stuck terminating;</li><li>maintenance unresolvable or not reading back (Routes untouched);</li><li>the happy paths, with the grant kept until the end.</li></ul> **Read-only against dev:** the dry runs match `passb3-precutover` | `state-restore.sh`, `bailout-unswitch.sh`, `bailout-switch.sh`, `which-db.sh`, `test-fake-oc.sh`; §8.3, §14.6 |
 | **V1502 (major)** <ul><li>The off-site copy's pipelines in the pod hid `tar` errors, so one existing and one missing artifact returned 0.</li><li>The download ignored `oc exec` failing.</li><li>The chunk was checked against its own possibly incomplete stream.</li><li>One test stood apart from the others and could reuse an earlier attempt's count.</li></ul> | `offsite-copy.sh`: <ul><li>for each chunk, a source manifest read in the pod separately from the copy: every selected path must exist, every file's SHA-256, with a count and checksum trailer;</li><li>the stream's own status counts;</li><li>a chunk counts only when its extracted files equal the manifest exactly;</li><li>every attempt starts clean;</li><li>`REQUIRED` names the artifacts the set must contain;</li><li>a missing or unreadable path isn't retried.</li></ul> | `test-offsite-copy.sh`, 28 checks: <ul><li>Codex's repro;</li><li>a listed file missing; a regex selecting nothing;</li><li>a REQUIRED artifact uncovered; an unreadable file;</li><li>streams short with status 0, corrupted, or failing;</li><li>a short manifest; a stream that never arrives;</li><li>a filedir name mismatch.</li></ul> Also run with the pod's commands in Debian's dash and Alpine's busybox. **Read-only against dev:** a real php pod (dash), where `lang` copies and verifies and `lang` plus a missing artifact fails with exit 1 | `offsite-copy.sh`, `test-offsite-copy.sh`; §13.3, §14.8 |
+| **V1504 (major)** <ul><li>Pass C returns into a fixture beside legacy dev, but every return tool named legacy dev's own objects: `reverse-version-check` read `deploy/php`, the switch, proofs and maintenance used legacy's php and cron, and the return Job wrote `moodle-data`.</li><li>`LEGACY_NS` or `ENV_CONSUMERS` alone couldn't select the fixture.</li><li>§14.7 named `mdl_sessions`; legacy's tables have no prefix.</li></ul> | <ul><li>**Legacy targets** (`legacy-target.sh`, `targets/*.env`): one bundle per legacy names its php, web, cron, consumers, backup, volumes, paths, database, accounts and return database, and the label that scopes it. `legacy` is legacy's own names, unchanged; `fixture-test` and `fixture-prod` are the names each fixture must be built with.</li><li>Where a fixture exists, `LEGACY_TARGET` is required. A return binds its target and the bundle's SHA-256; a capture records its target and is restored only with it; Routes are opened only under their own target's gate.</li><li>Every return tool and proof takes its names from the target. `legacy-unchanged.sh` proves legacy dev untouched.</li><li>Also: `bailout-unswitch.sh` now loads the return (it used to fall back to a capture named `prereturn`); an interrupted import is journaled; a failed capture leaves nothing behind; the fence checks fail closed on unreadable lists.</li></ul> | **Locally, 53 more checks** (219): an open legacy dev beside a fenced fixture on one server; a full return into the fixture (import, handover, abandoned clean-up) with legacy's objects, maintenance, grants, return database and frozen `moodle` byte-identical afterwards; every refusal (no target, the wrong capture, the wrong target, a fixture Route under legacy's gate, a bundle with an unknown key, a bad value, code in a value, or changed mid-return). **Read-only against dev:** resolves to `legacy`; captures identical to tonight's; the fence check, fence dry run and restore dry run as before; `legacy-unchanged.sh` passes; a return record opened, checked and closed | `legacy-target.sh`, `targets/`, `legacy-unchanged.sh`, `state-capture.sh`, `state-restore.sh`, `which-db.sh`, `legacy-services.sh`, `verify-legacy-fenced.sh`, `legacy-fence-infra.sh`, `frozen-checksums.sh`, `return-guard.sh`, `bailout-*.sh`, `legacy-cleanup.sh`, `unrestrict-routes.sh`, `local-pipeline.sh`, `return-files-job.yaml`; §8.3, §9, §14 |
 | S16's check flagged dev's own default image-pull group as an outsider: its name contains the namespace, so it never matched test's | The namespace's own service-account group counts as its automation | Read-only: test → dev clear; prod → dev one user, for the owner before prod's Pass C | `access-diff.sh` |
 
 ## 1. Summary
@@ -1846,8 +1847,26 @@ which happens as its own approved step.
      A consumer with no evidence fails the handover.
   4. Retarget the backup (`mariadb=mariadb-galera:3306/moodle_bailout`) and restart its pod.
 
-  The undo reverses each step from the `prereturn` capture: `DB_NAME=moodle`, the original backup target, then
+  The undo reverses each step from the return's capture: `DB_NAME=moodle`, the original backup target, then
   `REVOKE ALL PRIVILEGES ON moodle_bailout.* FROM 'moodle'@'%'`.
+- **Legacy targets (V1504).** Every name above is legacy's own. Pass C returns into a fixture beside legacy dev, so the
+  tools take every name from a **target bundle**, `ops/replatform/targets/<target>.env`: the php, web and cron
+  Deployments, the env consumers, the backup and its ConfigMap, the code and data volumes and paths, the frozen database,
+  the application account, the return database and import account, and the label selector that scopes captures.
+  - `legacy` is legacy's own names, in each of legacy dev, test and prod: nothing changes there.
+  - `fixture-test` and `fixture-prod` are the names each fixture is built with (§9). Each has its own database,
+    account, return database and import account, and no backup or health monitor.
+  - Where a namespace holds a fixture, every tool refuses to guess: give `LEGACY_TARGET=legacy` or
+    `LEGACY_TARGET=fixture-<target>`.
+  - A return binds its target and the bundle's SHA-256 (`return-guard.sh new`). Every later step takes them from
+    `RETURN_ID` and refuses another.
+  - A capture records its target, and `state-restore.sh` restores with that target only.
+  - `unrestrict-routes.sh` opens only the target's own Routes, under that target's commit gate.
+  - Bundles are read as data, never run, and every value is checked.
+  - `legacy-target.sh show <ns>` prints the target that applies there; `legacy-target.sh render` fills in a Job manifest
+    (§14.4).
+  - `legacy-unchanged.sh <ns> <legacy capture>` (read-only) proves that legacy itself is still exactly as captured: every
+    restore scope matches, php is on `moodle`, and nothing names `moodle_bailout`.
 - **Legacy fence for an abandoned return, in two tiers (V504, V601, H3).** `maintenance.php` loads Moodle's configuration
   and connects to the database before it reads `--enable`, so it can't be the fence when legacy PHP or Galera has failed.
   - `legacy-fence-infra.sh` (**required; OpenShift API only**): points every Route in the `prereturn` capture that
@@ -2029,6 +2048,15 @@ created with `--internal`, so it has no route to the internet.
       the package;
     - **distinct names and labels,** so that no legacy dev Service, Route or NetworkPolicy selects a fixture pod and no
       fixture object selects a legacy dev pod (`check-collisions.sh`);
+    - **exactly the names in its target bundle** (`ops/replatform/targets/fixture-<target>.env`, V1504):
+      - `fx-<target>-php`, `-web` and `-cron`, and volumes `fx-<target>-app-data` and `-data`;
+      - its own database `moodle_fx_<target>` and account of the same name (never `moodle`, so legacy dev's connections
+        never count as the fixture's);
+      - return database `moodle_fx_<target>_bailout`;
+      - **every one of its objects labelled `replatform.psa-moodle/fixture=<target>`**; nothing of legacy dev's carries
+        that label.
+
+      The return tooling finds the fixture only through that bundle.
     - a moodledata PVC of about 4 GiB with the target's referenced files, `secret/` and `lang/`;
     - no public Route; at most a restricted temporary Route for reviewer addresses (S15). Reviewers sign in with the local
       admin account, because SSO is registered only for the target's own hostnames;
@@ -2416,7 +2444,15 @@ created with `--internal`, so it has no route to the internet.
     Record the time taken and the complete-site recovery point (H1).
   - **Restore the target's largest real course `.mbz`** on the new stack and record its peak memory: legacy allows PHP
     2048M and course developers depend on that flow (self-review V1303).
-  - Run a full return (§14) **into the fixture's legacy pods** at this size, and record its duration and storage use
+  - **Legacy dev stays untouched (V1504).** Before the fixture is built, capture legacy dev
+    (`LEGACY_TARGET=legacy state-capture.sh 950003-dev passc-<target>-legacy`).
+    `legacy-unchanged.sh 950003-dev passc-<target>-legacy` must pass:
+    - after the fixture is built;
+    - after the fixture's handover;
+    - after the return ends or is abandoned.
+  - Run a full return (§14) **into the fixture's legacy pods** with `LEGACY_TARGET=fixture-<target>` at
+    `return-guard.sh new` and at every step without a `RETURN_ID`. The captures, the version check and `render` are
+    examples. Record the return's duration and storage use
     (RB07). The returned database never meets code other than its own (S7).
   - **Delete the copy (S16),** dated in the window log: release and every PVC, restore drill, fixture database and PVC.
     Pass C for prod doesn't start until test's copy is gone.
@@ -2592,7 +2628,11 @@ business days for test, 5 for prod.
 - The recovery package is current (S8); `state-capture.sh prereturn` has run (S14); `frozen-checksums.sql` has recorded
   the frozen `moodle`'s per-table checksums (V504).
 - **Start the return** (V1501): `TARGET=<galera> return-guard.sh new <ns> prereturn <frozen-checksum file>`.
-  - It refuses while another return on that Galera is open, or while a `moodle_bailout` or import account exists.
+  - Where the namespace holds a Pass C fixture, give the legacy returned into: `LEGACY_TARGET=legacy` or
+    `fixture-<target>`, for this command, the capture and the checksums. The return binds it, and later steps take it
+    from `RETURN_ID` (V1504).
+  - It refuses while another return into the same return database on that Galera is open, or while that database or
+    its import account exists.
   - It binds the cluster, namespace, Galera, capture and checksum record (and, at the first import, the dump) to a new
     `RETURN_ID`, which every later step names. The switch and the clean-up take the capture from it.
   - Progress lives in that return's private folder, and on the database itself as its `COMMENT`:
@@ -2661,6 +2701,10 @@ or stop.
 - Copy, add-only, the content hashes referenced in `moodle_bailout.files` that are absent from legacy
   (`return-files-job.yaml`: the new stack's volume read-only, `rsync --ignore-existing`, then `check-filedir`;
   `lang/` and `secret/` compared, never copied).
+  - Render the Job with the return's target:
+    `LEGACY_TARGET=<target> OPS_IMAGE=<digest> legacy-target.sh render return-files-job.yaml | oc apply -f -`.
+  - It writes to the target's own volume: `moodle-data` for legacy, `fx-<target>-data` for a fixture (V1504).
+  - `render` refuses any variable without a value.
 - Handle durable dataroot items per `dataroot-inventory.md`. Changed `lang/` customisations are returned after review. The
   key in `secret/` is unchanged on both sides, because the new stack used the copied key.
 - Run `check-filedir` against `moodle_bailout.files`.
@@ -2691,15 +2735,17 @@ consumer's rollout. It revokes the grant (if one exists) only after proving, fre
 The switch's backup retarget likewise needs exactly one target line. It reads the change back, then sees it inside the
 restarted backup pod. Run again after stopping part-way, it finds the target already retargeted and carries on.
 
-The switch takes the return's capture from `RETURN_ID`; `bailout-unswitch.sh` takes it from `CAPTURE`, which
-`legacy-cleanup.sh` sets from the return. `bailout-unswitch.sh` names the release (`RELEASE`, default `psa-moodle`), so
+The switch and `bailout-unswitch.sh` both take the return's capture and legacy target from `RETURN_ID` (V1504). Run on
+its own, the undo used to fall back to a capture named `prereturn` and to legacy's own names. `bailout-unswitch.sh` names
+the release (`RELEASE`, default `psa-moodle`), so
 the new stack's own objects are never touched. Their proofs (`which-db.sh`) wait out php pods still terminating, and fail
 if one still is. They give the cron probe its script as `php -r` code, because `oc debug` passes no stdin to a command
 (both broke the first switch in Pass B run 2).
 
 ### 14.7 Caches and validation (RB02)
 Redis is already running (D1).
-1. Clear `mdl_sessions` in `moodle_bailout`: the new stack's sessions came back with the data (V1203). Moodle ends any
+1. Clear the sessions table in the returned database, `moodle_bailout.sessions`. Legacy's tables have no prefix, so it
+   isn't `mdl_sessions` (V1504). The new stack's sessions came back with the data (V1203). Moodle ends any
    session whose row is missing, so everyone signs in again, whatever legacy's Redis still holds. Legacy's Redis is
    never flushed as a shortcut. (Pass B's session-lifecycle test proves this on the return.)
 2. `purge_caches.php` on legacy.

@@ -7,7 +7,9 @@
 # ($FAKE_OC/files/<pod><path with / as _>), unless $FAKE_OC/stale-backup-mount exists. Failures to inject:
 #   fail-get-<Kind>  fail-patch-<Kind>  fail-exec  fail-rollout-<deployment>  noop-patch (accepted, changes nothing)
 #   noop-maintenance (maintenance.php succeeds and changes nothing)
-# Legacy's maintenance: $FAKE_OC/maintenance (the CLI file) and $FAKE_OC/maintenance_enabled (the setting).
+# Legacy's maintenance: $FAKE_OC/maintenance (the CLI file) and $FAKE_OC/maintenance_enabled (the setting), for the
+# pods of Deployment `php`; any other php Deployment (a Pass C fixture's) has its own: maintenance-<deployment> and
+# maintenance_enabled-<deployment>. Label selectors: key=value, key!=value, key and !key terms, comma-separated.
 set -euo pipefail
 D=${FAKE_OC:?}
 O="$D/objects.json"
@@ -62,8 +64,11 @@ case "$verb" in
       ks=$(jq -c --arg k "$kk" '. + [$k]' <<< "$ks")
     done
     items=$(jq -c --argjson ks "$ks" --arg name "$name" --arg sel "$sel" --arg fsel "$fsel" '
-      def lab($s): if $s == "" then true else (.metadata.labels // {}) as $l
-        | ($s | split(",") | all(split("=") as [$a, $b] | $l[$a] == $b)) end;
+      def term($l): if startswith("!") then $l[.[1:]] == null
+        elif test("!=") then (split("!=") as [$a, $b] | $l[$a] != $b)
+        elif test("=") then (split("=") as [$a, $b] | $l[$a] == $b)
+        else $l[.] != null end;
+      def lab($s): if $s == "" then true else (.metadata.labels // {}) as $l | ($s | split(",") | all(term($l))) end;
       def pha($f): if $f == "" then true else ($f | split("=")) as [$a, $b] | (if $a == "status.phase" then .status.phase == $b else true end) end;
       [.items[] | select(.kind as $k | $ks | index($k) != null) | select($name == "" or .metadata.name == $name)
        | select(lab($sel)) | select(pha($fsel))]' "$O")
@@ -92,26 +97,33 @@ case "$verb" in
     target=""
     while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in -n|-c) shift 2 ;; -i) shift ;; *) target=$1; shift ;; esac; done
     shift
-    pod=$target
+    pod=$target; dep=""
     if [ "${target#deploy/}" != "$target" ]; then   # deploy/<name>: one of its pods
+      dep=${target#deploy/}
       pod=$(jq -r --arg d "${target#deploy/}" '(.items[] | select(.kind == "Deployment" and .metadata.name == $d)) as $dep
         | [.items[] | select(.kind == "Pod" and .metadata.deletionTimestamp == null and ((.metadata.labels // {}) as $l
             | $dep.spec.selector.matchLabels | to_entries | all($l[.key] == .value))) | .metadata.name] | first // ""' "$O")
       [ -n "$pod" ] || { echo "error: no running pod for $target" >&2; exit 1; }
+    else   # a pod: the Deployment whose selector matches it
+      dep=$(jq -r --arg p "$pod" '([.items[] | select(.kind == "Pod" and .metadata.name == $p)] | first // {}) as $pd
+        | [.items[] | select(.kind == "Deployment" and ((($pd.metadata.labels // {})) as $l
+            | .spec.selector.matchLabels | to_entries | all($l[.key] == .value))) | .metadata.name] | first // ""' "$O")
     fi
+    M="$D/maintenance"; ME="$D/maintenance_enabled"
+    if [ -n "$dep" ] && [ "$dep" != php ]; then M="$D/maintenance-$dep"; ME="$D/maintenance_enabled-$dep"; fi
     case "$*" in
       php)  # which-db.php on stdin
         cat > /dev/null
         db=$(jq -r --arg p "$pod" "$DBNAME"' . as $all | .items[] | select(.kind == "Pod" and .metadata.name == $p) | .spec.containers[0] | dbname($all)' "$O")
         echo "dbname=$db dbhost=mariadb-galera connected=yes version=2024100711.04" ;;
-      "php -r "*) echo "   php connects to moodle_bailout as moodle, version 2024100711.04" ;;
-      "test -f /var/www/moodledata/climaintenance.html") [ -f "$D/maintenance" ] ;;
-      *"climaintenance.html && echo true || echo false") if [ -f "$D/maintenance" ]; then echo true; else echo false; fi ;;
-      "php /var/www/html/admin/cli/cfg.php --name=maintenance_enabled") cat "$D/maintenance_enabled" 2>/dev/null || echo 0 ;;
+      "php -r "*) echo "   php connects to ${!#} as the pod's own account, version 2024100711.04" ;;
+      "test -f /var/www/moodledata/climaintenance.html") [ -f "$M" ] ;;
+      *"climaintenance.html && echo true || echo false") if [ -f "$M" ]; then echo true; else echo false; fi ;;
+      "php /var/www/html/admin/cli/cfg.php --name=maintenance_enabled") cat "$ME" 2>/dev/null || echo 0 ;;
       "php /var/www/html/admin/cli/maintenance.php "*) [ -f "$D/noop-maintenance" ] && exit 0
-        case "${!#}" in --enable) touch "$D/maintenance" ;; --enableold) echo 1 > "$D/maintenance_enabled" ;;
-          --disable) rm -f "$D/maintenance"; echo 0 > "$D/maintenance_enabled" ;; *) exit 2 ;; esac ;;
-      "rm -f /var/www/moodledata/climaintenance.html") rm -f "$D/maintenance" ;;
+        case "${!#}" in --enable) touch "$M" ;; --enableold) echo 1 > "$ME" ;;
+          --disable) rm -f "$M"; echo 0 > "$ME" ;; *) exit 2 ;; esac ;;
+      "rm -f /var/www/moodledata/climaintenance.html") rm -f "$M" ;;
       "sh -c if [ -d "*) f="$D/files/$pod$(tr '/' '_' <<< "${!#}")"; [ -f "$f" ] && cat "$f" ;;
       *) echo "fake oc: unsupported exec in $pod: $*" >&2; exit 2 ;;
     esac ;;

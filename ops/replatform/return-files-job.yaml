@@ -4,8 +4,10 @@
 #   1. referenced-files.sql against the returned database (prefix '' on legacy) -> referenced.tsv;
 #      known-missing.txt = legacy's own gaps from the freeze (the forward check job's M lines).
 #   2. oc -n <ns> create configmap rp-return-files-list --from-file=referenced.tsv=... --from-file=known-missing.txt=...
-#   3. OPS_IMAGE=<registry>/psa-moodle/ops@sha256:<digest> envsubst '$OPS_IMAGE' < ops/replatform/return-files-job.yaml \
-#        | oc -n <ns> apply -f -
+#   3. LEGACY_TARGET=<the return's target> OPS_IMAGE=<registry>/psa-moodle/ops@sha256:<digest> \
+#        ops/replatform/legacy-target.sh render ops/replatform/return-files-job.yaml | oc -n <ns> apply -f -
+#      The legacy volume is the target's (legacy-target.sh, V1504): legacy's moodle-data, or a Pass C fixture's own.
+#      render refuses a variable without a value, so the Job never mounts an empty or default claim.
 #   4. oc -n <ns> logs job/rp-return-files; then delete the Job and the ConfigMap.
 #
 # Why not moodledata-copy.sh in reverse: it also copies lang/ and secret/, which a return must not overwrite (changed
@@ -64,7 +66,7 @@ spec:
         - name: newstack
           persistentVolumeClaim: {claimName: psa-moodle-moodledata, readOnly: true}
         - name: legacy
-          persistentVolumeClaim: {claimName: moodle-data}
+          persistentVolumeClaim: {claimName: "${LT_DATA_PVC}"}
         - name: list
           configMap: {name: rp-return-files-list}
         - name: tmp

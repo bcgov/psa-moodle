@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Load a checked return dump into `moodle_bailout` through a restricted account (replatform runbook §8.3 Return, RB13,
 # E5, §14.3). CHANGES THE TARGET DATABASE SERVER: each run is an approved E5 step. Guarded by return-guard.sh (V1501).
+# The names here are legacy's; a return into a Pass C fixture uses the fixture's own return database and import account
+# (its legacy target, bound in the return's record: legacy-target.sh, V1504).
 #
 #   RETURN_ID=<id> TARGET=galera:<ns>/<pod> bailout-import.sh <dump.sql.gz>   import: a new attempt
 #   RETURN_ID=<id> TARGET=galera:<ns>/<pod> bailout-import.sh --abort          recover an interrupted or failed attempt
@@ -62,11 +64,16 @@ SQL
 echo "created $RG_DB (attempt $att, tagged loading) and $RG_IMPORT_USER (privileges on $RG_DB.* only)"
 
 printf '[client]\nuser=%s\npassword=%s\n' "$RG_IMPORT_USER" "$PW" | put_file /tmp/rp-import.cnf
-trap 'target_rm /tmp/rp-import.cnf >/dev/null 2>&1 || true' EXIT   # also when the load is interrupted
-start=$SECONDS
+# Also when the load is interrupted (Ctrl-C, a lost connection): the client file goes, and the journal says so. Set A
+# drill 4 (2026-12-01) interrupted a load and found the journal silent about it; the tag and --abort were right anyway.
+start=$SECONDS; phase=loading
+trap 'target_rm /tmp/rp-import.cnf >/dev/null 2>&1 || true
+  [ "$phase" != loading ] || rg_event "interrupted attempt=$att during the load after $((SECONDS - start)) s: recover with --abort"' EXIT
 if gzip -dc "$DUMP" | target_mariadb --defaults-extra-file=/tmp/rp-import.cnf --database="$RG_DB"; then
+  phase=loaded
   target_rm /tmp/rp-import.cnf
 else
+  phase=failed
   target_rm /tmp/rp-import.cnf
   rg_event "load-failed attempt=$att seconds=$((SECONDS - start))"
   rg_die "LOAD FAILED after $((SECONDS - start)) s (attempt $att): recover with --abort"

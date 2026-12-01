@@ -8,6 +8,8 @@
 #
 # Codex's cases: a paused live moodle_bailout (P*), stale progress (S*), a failed read (R*) and a partially restored
 # consumer (C*); with ownership, binding and commit cases. Galera's per-node behaviour is proven in dev (Set A drill 4).
+# V1503: the switch (SW*), the switch back (U*) and state-restore (SR*). V1504 (F*): a Pass C fixture beside an open
+# legacy dev on the same server, a full return into the fixture, and legacy left exactly as it was.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d "${RG_TEST_DIR:-${TMPDIR:-/tmp}}/rg-test.XXXXXX")   # RG_TEST_DIR: where to work (default TMPDIR)
@@ -423,6 +425,124 @@ expect pass "SR5 restore --apply: maintenance restored and read back, Routes las
   env RESTORE_SCOPE=maintenance,routes "$HERE/state-restore.sh" "$NS" v1503-open --apply
 says "restored: matches capture"
 [ "$(route_to)" = web ] && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...the Route wasn't restored: $(route_to)"; }
+
+# --- V1504: a Pass C fixture beside an open legacy dev ---------------------------------------------------------------
+echo "== V1504: a Pass C fixture beside an open legacy dev (return 4 into fixture-test)"
+admin_sql <<SQL
+CREATE DATABASE moodle_fx_test;
+CREATE TABLE moodle_fx_test.config (id INT PRIMARY KEY, name VARCHAR(64), value TEXT);
+INSERT INTO moodle_fx_test.config VALUES (1, 'version', '2024100711.03');
+CREATE TABLE moodle_fx_test.course (id INT PRIMARY KEY, fullname VARCHAR(128));
+INSERT INTO moodle_fx_test.course VALUES (1, 'Site'), (2, 'Course on the fixture');
+CREATE USER 'moodle_fx_test'@'%' IDENTIFIED BY '$APPPW';
+GRANT ALL PRIVILEGES ON moodle_fx_test.* TO 'moodle_fx_test'@'%';
+SQL
+FXFROZEN="$P/frozen-checksums-$NS-fx.tsv"
+DB=moodle_fx_test "$HERE/frozen-checksums.sh" record "$FXFROZEN" >/dev/null
+reset_fixture
+# Legacy dev open: its Route on web, cron running, no maintenance. The fixture fenced and frozen beside it.
+mod '(.items[] | select(.kind == "Route" and .metadata.name == "moodle") | .spec.to.name) = "web"
+     | (.items[] | select(.kind == "Deployment" and .metadata.name == "cron") | .spec.replicas) = 1'
+rm -f "$FAKE_OC/maintenance"
+mod 'def L: {"replatform.psa-moodle/fixture": "test"};
+  def sref: {name: "DB_NAME", valueFrom: {secretKeyRef: {name: "fx-test-secrets", key: "database-name"}}};
+  def dep($n; $r; $pl; $spec): {kind: "Deployment", metadata: {name: $n, labels: L},
+    spec: {replicas: $r, selector: {matchLabels: $pl}, template: {metadata: {labels: ($pl + L)}, spec: $spec}}, status: {readyReplicas: $r}};
+  .items += [
+    dep("fx-test-php"; 1; {deployment: "fx-test-php"}; {containers: [{name: "php", env: [sref]}]}),
+    dep("fx-test-web"; 1; {deployment: "fx-test-web"}; {containers: [{name: "web"}]}),
+    dep("fx-test-cron"; 0; {deployment: "fx-test-cron"}; {containers: [{name: "cron", env: [sref]}]}),
+    {kind: "Pod", metadata: {name: "fx-test-php-1", labels: ({deployment: "fx-test-php"} + L)}, spec: {containers: [{name: "php", env: [sref]}]}, status: {phase: "Running"}},
+    {kind: "Secret", metadata: {name: "fx-test-secrets", labels: L}, data: {"database-name": ("moodle_fx_test" | @base64)}},
+    {kind: "Service", metadata: {name: "fx-test-web", labels: L}, spec: {selector: {deployment: "fx-test-web"}}},
+    {kind: "Service", metadata: {name: "fx-test-php", labels: L}, spec: {selector: {deployment: "fx-test-php"}}},
+    {kind: "Route", metadata: {name: "fx-test", labels: L, annotations: {}}, spec: {to: {name: "maintenance-message"}}}]'
+touch "$FAKE_OC/maintenance-fx-test-php"; echo 0 > "$FAKE_OC/maintenance_enabled-fx-test-php"
+legacy_state() {  # everything of legacy's: its objects, maintenance, the server's accounts and legacy's return database
+  { jq -S '[.items[] | select((.metadata.labels // {})["replatform.psa-moodle/fixture"] == null)]' "$FAKE_OC/objects.json"
+    for f in maintenance maintenance_enabled; do [ -e "$FAKE_OC/$f" ] && echo "$f: $(cat "$FAKE_OC/$f")"; done
+    admin_sql -N -B -e "SHOW GRANTS FOR 'moodle'@'%'"
+    admin_sql -N -B -e "SELECT CONCAT(SCHEMA_NAME, ' ', SCHEMA_COMMENT) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('moodle', 'moodle_bailout')"
+  } | shasum -a 256
+}
+before=$(legacy_state)
+
+expect fail "F1 no target given where a fixture exists: the capture refuses" "$HERE/state-capture.sh" "$NS" passc-any
+says "holds a Pass C fixture"
+[ ! -e "$P/state-$NS-passc-any" ] && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...a partial capture was left"; }
+expect fail "F1 ...and so does the fence check" "$HERE/verify-legacy-fenced.sh" "$NS"
+says "LEGACY_TARGET=legacy or LEGACY_TARGET=fixture-<target>"
+expect pass "F2 legacy's capture: only legacy's objects" env LEGACY_TARGET=legacy "$HERE/state-capture.sh" "$NS" passc-legacy
+c="$P/state-$NS-passc-legacy"
+if ! grep -q 'fx-test' "$c/workloads.json" "$c/routes.json" && grep -q '"moodle"' "$c/routes.json" && grep -qx 'target: legacy' "$c/meta.txt"; then
+  ok=$((ok + 1)); echo "ok      ...no fixture object in it, legacy's Route is"; else bad=$((bad + 1)); echo "FAIL    ...legacy's capture has the wrong objects"; fi
+expect pass "F3 the fixture's capture: only its objects, its own maintenance" env LEGACY_TARGET=fixture-test "$HERE/state-capture.sh" "$NS" passc-fx
+c="$P/state-$NS-passc-fx"
+if [ "$(jq -r '[.[].name] | join(" ")' "$c/workloads.json")" = "fx-test-php fx-test-web fx-test-cron" ] \
+   && [ "$(jq -r '[.[].metadata.name] | join(" ")' "$c/routes.json")" = fx-test ] && [ "$(jq .climaintenance_file "$c/maintenance.json")" = true ]; then
+  ok=$((ok + 1)); echo "ok      ...fx-test-php/web/cron, Route fx-test, CLI maintenance on"; else bad=$((bad + 1)); echo "FAIL    ...the fixture's capture has the wrong objects"; fi
+expect pass "F4 the fixture is fenced while legacy dev is open" env LEGACY_TARGET=fixture-test "$HERE/verify-legacy-fenced.sh" "$NS"
+expect fail "F4 ...and legacy dev itself is not" env LEGACY_TARGET=legacy "$HERE/verify-legacy-fenced.sh" "$NS"
+says "moodle->web"
+expect fail "F5 a return into the fixture refuses legacy's capture" env LEGACY_TARGET=fixture-test "$G" new "$NS" passc-legacy "$FXFROZEN"
+says "capture passc-legacy is target legacy's, not fixture-test's"
+expect pass "F5 new: return 4 into fixture-test (beside return 3's still-open moodle_bailout)" env LEGACY_TARGET=fixture-test "$G" new "$NS" passc-fx "$FXFROZEN"
+RETURN_ID=$(tail -1 "$W/out.log")
+grep -qx 'TARGET_NAME=fixture-test' "$R/$RETURN_ID/record.env" && grep -qx 'DB=moodle_fx_test_bailout' "$R/$RETURN_ID/record.env" \
+  && grep -qx 'APP_USER=moodle_fx_test' "$R/$RETURN_ID/record.env" && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...record: $(cat "$R/$RETURN_ID/record.env")"; }
+expect fail "F6 the return refuses another LEGACY_TARGET" env LEGACY_TARGET=legacy "$G" status
+says "is into target fixture-test, not LEGACY_TARGET=legacy"
+expect pass "F7 import into the fixture's own return database" "$IMP" "$W/return.sql.gz"
+[ "$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'moodle_fx_test_bailout'")" = 1 ] \
+  && [ "$(admin_sql -N -B -e "SELECT COUNT(*) FROM mysql.user WHERE User = 'moodle_fx_test_import'")" = 0 ] \
+  && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...moodle_fx_test_bailout missing, or its import account left"; }
+expect pass "F8 switch the fixture: its consumers, its account, no backup" "$SWITCH" "$NS" --apply
+says "target fixture-test has no database backup"
+says "php fx-test-php-1: dbname=moodle_fx_test_bailout"
+fxdb() { jq -r --arg d "$1" '.items[] | select(.kind == "Deployment" and .metadata.name == $d) | .spec.template.spec.containers[0].env[] | select(.name == "DB_NAME") | .value // "secret"' "$FAKE_OC/objects.json"; }
+[ "$(fxdb fx-test-php)" = moodle_fx_test_bailout ] && [ "$(fxdb fx-test-cron)" = moodle_fx_test_bailout ] && [ "$(fxdb php)" = secret ] \
+  && [ "$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = '''moodle_fx_test''@''%''' AND TABLE_SCHEMA = 'moodle_fx_test_bailout'")" != 0 ] \
+  && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...fixture php=$(fxdb fx-test-php) cron=$(fxdb fx-test-cron), legacy php=$(fxdb php)"; }
+expect pass "F9 legacy dev unchanged while the fixture runs on its returned database" "$HERE/legacy-unchanged.sh" "$NS" passc-legacy
+says "LEGACY UNCHANGED"
+expect pass "F10 abandon the fixture's return: switched back, proven, dropped, closed (drains 60 s)" "$CLEAN" "$NS" --apply
+says "unswitched and proven"
+grep -q 'step 2 consumers on moodle_fx_test, proven' "$R/$RETURN_ID/pending-cleanup.md" && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...step 2 not recorded"; }
+[ "$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'moodle_fx_test_bailout'")" = 0 ] \
+  && [ "$(fxdb fx-test-php)" = secret ] && journal | grep -q ' closed$' && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...not cleaned up"; }
+expect pass "F11 legacy dev unchanged afterwards" "$HERE/legacy-unchanged.sh" "$NS" passc-legacy
+[ "$(legacy_state)" = "$before" ] && ok=$((ok + 1)) && echo "ok      ...legacy's objects, maintenance, grants and moodle_bailout exactly as before" \
+  || { bad=$((bad + 1)); echo "FAIL    ...something of legacy's changed"; }
+expect pass "F11 ...legacy's frozen moodle unchanged too" env DB=moodle "$HERE/frozen-checksums.sh" compare "$FROZEN"
+expect fail "F12 a fixture's capture is never restored as legacy's" env LEGACY_TARGET=legacy RESTORE_SCOPE=all "$HERE/state-restore.sh" "$NS" passc-fx
+says "capture 'passc-fx' is target fixture-test's"
+expect fail "F13 a fixture's Route isn't opened under legacy's gate" env -u RETURN_ID LEGACY_TARGET=legacy "$HERE/unrestrict-routes.sh" "$NS" "$W/rstate" fx-test
+says "Route fx-test is not one of legacy target legacy's"
+expect pass "F14 render: the return Job mounts the fixture's volume" env LEGACY_TARGET=fixture-test OPS_IMAGE=registry.example/ops@sha256:0 "$HERE/legacy-target.sh" render "$HERE/return-files-job.yaml"
+grep -q 'claimName: "fx-test-data"' "$W/out.log" && ! grep -qE '\$\{(LT_[A-Z_]+|OPS_IMAGE)\}' "$W/out.log" && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...rendered claim or leftover variable"; }
+expect fail "F14 ...and refuses a variable with no value" env LEGACY_TARGET=fixture-test OPS_IMAGE= "$HERE/legacy-target.sh" render "$HERE/return-files-job.yaml"
+says "uses \${OPS_IMAGE}, which has no value"
+expect fail "F14 ...and a render with no target" env -u LEGACY_TARGET OPS_IMAGE=x "$HERE/legacy-target.sh" render "$HERE/return-files-job.yaml"
+says "render needs LEGACY_TARGET"
+# Bundles are data, checked value by value; a bundle changed during a return stops it.
+TD="$W/targets"; cp -R "$HERE/targets" "$TD"
+printf 'LT_SURPRISE=1\n' >> "$TD/fixture-test.env"
+expect fail "F15 a bundle with an unknown key" env LT_TARGETS_DIR="$TD" LEGACY_TARGET=fixture-test "$HERE/legacy-target.sh" show "$NS"
+says "unknown key LT_SURPRISE"
+cp "$HERE/targets/fixture-test.env" "$TD/fixture-test.env"; sed -i.bak 's/^LT_RETURN_DB=.*/LT_RETURN_DB=moodle_fx_test/' "$TD/fixture-test.env"
+expect fail "F15 a bundle whose return database is its frozen one" env LT_TARGETS_DIR="$TD" LEGACY_TARGET=fixture-test "$HERE/legacy-target.sh" show "$NS"
+says "can't be the frozen one"
+cp "$HERE/targets/fixture-test.env" "$TD/fixture-test.env"; printf "LT_PHP='\$(touch %s/pwned)'\n" "$W" >> "$TD/fixture-test.env"
+expect fail "F15 a value that would run code is refused, not run" env LT_TARGETS_DIR="$TD" LEGACY_TARGET=fixture-test "$HERE/legacy-target.sh" show "$NS"
+[ ! -e "$W/pwned" ] && ok=$((ok + 1)) || { bad=$((bad + 1)); echo "FAIL    ...the bundle ran code"; }
+cp "$HERE/targets/fixture-test.env" "$TD/fixture-test.env"
+expect pass "F16 return 5 with a copied bundle" env LT_TARGETS_DIR="$TD" LEGACY_TARGET=fixture-test "$G" new "$NS" passc-fx "$FXFROZEN"
+RETURN_ID=$(tail -1 "$W/out.log")
+echo "# a later edit" >> "$TD/fixture-test.env"
+expect fail "F16 the bundle changed after the return began: refused" env LT_TARGETS_DIR="$TD" "$G" status
+says "bundle has changed since the return began"
+cp "$HERE/targets/fixture-test.env" "$TD/fixture-test.env"
+expect pass "F16 ...and with it restored, the return closes" env LT_TARGETS_DIR="$TD" "$G" close
 
 echo
 echo "passed $ok, failed $bad"
