@@ -83,7 +83,10 @@ window 1's timings and the dry runs set each session's latest-abort time.
 
 ## Result (2026-11-26/27, both sessions on the same evening)
 
-**Pass B passed: the cutover through its commit point, live use, and a full return to legacy, with no data lost.**
+**Run 2 passed what it ran: the cutover through its commit point, live use, and a full return to legacy, with no data
+lost.** It was not a clean run of §9's whole matrix. It found and repaired defects, and the fault drills ran separately
+(Set A, 2026-11-30 to 12-01) or are deferred to before prod. The runbook's §9 evidence matrix says what counts
+(review V1507, 2026-11-30).
 The window log, extracts and recovery sets are in the private run folder `passb-950003-dev-w2-20261126T222909Z`.
 
 ### Session 1: 22:29Z to 00:07Z

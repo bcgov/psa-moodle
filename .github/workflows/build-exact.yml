@@ -4,6 +4,11 @@
 # the code tree's hash equals the one recorded from that environment's legacy pods. Run by hand only: nothing here
 # deploys, and nothing runs upgrade.php. Images are pushed only when registry credentials are configured; the summary
 # lists their digests for values-950003-<env>.yaml.
+#
+# Review V1508: the daily image-scan builds from moving branches, so its result doesn't certify these images. This run
+# scans what it pushed, by digest from the registry, and the environment's pinned Valkey image. It saves the counts with
+# the digests and this commit (artifact scan-<env>). A fixable CRITICAL fails the run after the digests are saved, so a
+# window's go/no-go sees it.
 name: build-exact
 
 on:
@@ -25,6 +30,7 @@ concurrency:
 env:
   REGISTRY: artifacts.developer.gov.bc.ca
   REGISTRY_REPO: ${{ vars.EXACT_REGISTRY_REPO || 'm950-learning/psa-moodle' }}   # 950003's image home (2026-11-26)
+  TRIVY_IMAGE: docker.io/aquasec/trivy:0.65.0@sha256:a22415a38938a56c379387a8163fcb0ce38b10ace73e593475d3658d578b2436
 
 jobs:
   build:
@@ -113,7 +119,62 @@ jobs:
           path: digests.json
           retention-days: 90
 
+      - name: Scan what was pushed, by digest (review V1508)
+        id: scan
+        if: steps.creds.outputs.have == 'true'
+        env:
+          TRIVY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          TRIVY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        run: |
+          mkdir -p scan
+          fail=0
+          trivy() {  # <out prefix> <image ref> [-e VAR...]: table and JSON of fixable CRITICAL/HIGH; retried (Artifactory)
+            local out=$1 ref=$2; shift 2
+            for attempt in 1 2 3; do
+              podman run --rm -v "$PWD/scan:/scan" -v trivy-cache:/root/.cache "$@" "$TRIVY_IMAGE" image --quiet \
+                --severity CRITICAL,HIGH --ignore-unfixed --format json --output "/scan/$out.json" "$ref" \
+                && podman run --rm -v "$PWD/scan:/scan" -v trivy-cache:/root/.cache "$@" "$TRIVY_IMAGE" convert \
+                  --format table --output "/scan/$out.txt" "/scan/$out.json" && return 0
+              echo "::warning::scan of $ref failed (attempt $attempt)"; sleep $((attempt * 30))
+            done
+            return 1
+          }
+          count() { jq --arg s "$2" '[.Results[]?.Vulnerabilities[]? | select(.Severity == $s)] | length' "scan/$1.json"; }
+          images='{}'
+          for c in php web cron ops; do
+            ref="$REGISTRY/$REGISTRY_REPO/$c@$(jq -r --arg c "$c" '.digests[$c]' digests.json)"
+            trivy "$c" "$ref" -e TRIVY_USERNAME -e TRIVY_PASSWORD \
+              || { echo "::error::could not scan $c ($ref)"; fail=1; continue; }
+            crit=$(count "$c" CRITICAL); high=$(count "$c" HIGH)
+            [ "$crit" = 0 ] || { echo "::error::$c ($ref) has $crit fixable CRITICAL vulnerabilities"; fail=1; }
+            images=$(jq -c --arg c "$c" --arg r "$ref" --argjson k "$crit" --argjson h "$high" '. + {($c): {image: $r, critical: $k, high: $h}}' <<< "$images")
+          done
+          # The environment's pinned Valkey (values-950003-<env>.yaml), by digest; no registry credentials sent to it.
+          vd=$(yq -r '.valkey.image.digest' "chart/psa-moodle/values-950003-${{ inputs.environment }}.yaml")
+          if [ -n "$vd" ] && [ "$vd" != null ]; then
+            ref="docker.io/valkey/valkey@$vd"
+            if trivy valkey "$ref"; then
+              crit=$(count valkey CRITICAL); high=$(count valkey HIGH)
+              [ "$crit" = 0 ] || { echo "::error::valkey ($ref) has $crit fixable CRITICAL vulnerabilities"; fail=1; }
+              images=$(jq -c --arg r "$ref" --argjson k "$crit" --argjson h "$high" '. + {valkey: {image: $r, critical: $k, high: $h}}' <<< "$images")
+            else echo "::error::could not scan valkey ($ref)"; fail=1; fi
+          fi
+          jq -n --arg env "${{ inputs.environment }}" --arg commit "$(git rev-parse HEAD)" --arg trivy "$TRIVY_IMAGE" \
+            --arg at "$(date -u +%FT%TZ)" --argjson images "$images" \
+            '{environment: $env, commit: $commit, scanned: $at, scanner: $trivy, fixable_only: true, images: $images}' > scan/scan.json
+          cp digests.json scan/
+          echo "fail=$fail" >> "$GITHUB_OUTPUT"
+
+      - name: Save the scan
+        if: always() && steps.creds.outputs.have == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-${{ inputs.environment }}
+          path: scan/
+          retention-days: 90
+
       - name: Summary
+        if: always()
         run: |
           {
             echo "## exact-code images: ${{ inputs.environment }} (${{ steps.names.outputs.version }})"
@@ -123,4 +184,15 @@ jobs:
             for c in php web cron ops; do
               if [ -f "$c.digest" ]; then echo "- $c: digest \`$(cat "$c.digest")\`"; else echo "- $c: built, not pushed"; fi
             done
+            if [ -f scan/scan.json ]; then
+              echo
+              echo "Scan of the pushed digests (fixable only, \`$TRIVY_IMAGE\`):"
+              jq -r '.images | to_entries[] | "- \(.key): CRITICAL \(.value.critical), HIGH \(.value.high)"' scan/scan.json
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on a fixable CRITICAL in what was pushed
+        if: steps.scan.outputs.fail == '1'
+        run: |
+          echo "::error::the pushed images have fixable CRITICAL vulnerabilities or couldn't be scanned (artifact scan-${{ inputs.environment }}); the digests are saved"
+          exit 1

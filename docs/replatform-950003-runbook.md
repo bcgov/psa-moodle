@@ -1,7 +1,11 @@
 # Runbook: replatform 950003 from moodle-nginx to psa-moodle
 
-> **Status: DRAFT v1.5, 2026-11-27.** **Pass B run 2 passed in 950003-dev:** the cutover through its commit point, live
-> use, and a full return to legacy, with no data lost. v1.5 fixes what it found (§0.13, [passb-run-2.md](passb-run-2.md)).
+> **Status: DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
+> ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
+> tested locally, and the cluster parts are checked read-only in dev. **Set A's drills all passed** in 950003-dev
+> (2026-11-30 to 12-01; §9 evidence matrix). Next: Pass C for test. Earlier:
+> **Pass B run 2 passed what it ran in 950003-dev:** the cutover through its commit point, live use, and a full return to
+> legacy, with no data lost. v1.5 fixes what it found (§0.13, [passb-run-2.md](passb-run-2.md)).
 > **Pass A is complete in 950003-dev** and every exercise passed (§0.10). v1.3
 > answered the ninth review ([replatform-950003-v12-review.md](replatform-950003-v12-review.md), V1201–V1209, §0.11)
 > and built **sessions in Postgres with Valkey as Moodle's cache**. v1.4 fixes what a **self-review** of v1.3 found
@@ -692,7 +696,7 @@ handling) was closed instead by the director's low-risk clearance (S16).
 | Finding | What changed | Tested locally (exact prod build) | Where |
 |---|---|---|---|
 | V1301 session caches go stale when Valkey restarts | Session-mode caches map to Valkey too. Their invalidation records (`core/eventinvalidation`) were already in Valkey, so the two are now lost or kept together. Without TTLs, `grade_categories`, `courseeditorstate` and the content bank caches stayed stale until logout; the others for 10–30 minutes | A browser session fills `core/grade_categories`, its event fires, Valkey restarts, the session reads again. **v1.3's mapping: `v1` (stale). v1.4's: empty (fresh).** The control (no restart) is fresh under both. An admin's session row after five pages: **2,832 bytes, against 6,196** with caches in the session | `scripts/ops/configure-cache.php` |
-| V1302 a hung Valkey is never restarted | Liveness is `valkey-cli ping` (timeout 2 s, every 5 s, 3 failures): a Valkey that stops answering restarts empty, so nothing invalidated while it was away can be served stale | Render | `templates/valkey-workload.yaml` |
+| V1302 a hung Valkey is never restarted | Liveness is `valkey-cli ping` (timeout 2 s, every 5 s, 3 failures): a Valkey that stops answering restarts empty, so nothing invalidated while it was away can be served stale *(narrowed in v1.6, V1506: true when Valkey itself stops answering. Not when php loses Valkey while Valkey keeps its data, a partition, DNS or NetworkPolicy fault, because changes made meanwhile invalidate nothing in it. That case needs a purge, §13.5)* | Render | `templates/valkey-workload.yaml` |
 | V1303 PHP memory below legacy | `memory_limit = 2048M`, as legacy: Moodle's backup and restore raise only to 512M (`MEMORY_EXTRA`). php pods request 1 GiB with a 3 GiB limit, and cron 512 MiB with 3 GiB (was 1 GiB and 512 MiB; legacy has no limits). Pass B-HA's load test sets the final figures and `pm.max_children`; Pass C restores the target's largest `.mbz` | PHP-FPM reports 2048M through the web; renders. Memory quota: prod uses 5.6 of 32 GiB of requests | `config/php/php.ini`, `values-950003-*.yaml`, §9 |
 | V1304 the friendly page covers fewer failures than claimed | Claim corrected (§0.11, notes below). Moodle sends 404 for its own error pages; only PHP fatals, start-up errors and nginx's 502/504 reach the friendly page. Pass B counts how the failures in a Valkey kill show | Source read (`core_renderer::fatal_error`, `bootstrap_renderer::early_error`) | §0.11, §9 Pass B |
 | V1305 the load generator can't reach Moodle as specified | A TLS-terminating sidecar in the generator pod (HTTPS to localhost, HTTP to the web Service with the wwwroot's Host header). The Route allowlist is never widened | n/a (Pass B-HA proves the path before Platform Services schedule the test) | §9 |
@@ -751,7 +755,9 @@ for the owner to approve.
 
 ## 0.14 Changes in v1.6 (in progress): the review of v1.5 (2026-11-30)
 
-The independent review is in [replatform-950003-v15-review.md](replatform-950003-v15-review.md). Done so far:
+The independent review is in [replatform-950003-v15-review.md](replatform-950003-v15-review.md). Every finding is
+answered below. Its disposition still holds: test's window also needs the pre-test evidence in §9's matrix, and Pass C
+for test above all.
 
 | Finding | What changed | Tested | Where |
 |---|---|---|---|
@@ -759,6 +765,10 @@ The independent review is in [replatform-950003-v15-review.md](replatform-950003
 | **V1503 (major)** <ul><li>The switch back ignored every restore error, proved only php and cron, and then revoked the grant.</li><li>The switch's backup retarget could match nothing and still succeed.</li><li>The php proof stopped waiting without failing.</li><li>A restore could skip maintenance yet still reopen cron and Routes.</li></ul> | <ul><li>`state-restore.sh` stops on read or apply errors and before cron and Routes when php or maintenance is unresolved, and compares again after applying.</li><li>`bailout-unswitch.sh` accepts only "matches" or "differences" from a dry run, rolls out, and proves every consumer before revoking: php in every pod, the cron probe, nothing naming `moodle_bailout`, the running backup's target.</li><li>The switch needs exactly one target line, reads it back and sees it in the restarted pod; a re-run carries on.</li><li>`prove_php` fails if a pod is still terminating.</li></ul> | **Locally, 48 more checks**, against a fake cluster whose pods follow their Deployments: <ul><li>failed reads and patches;</li><li>a patch that doesn't take;</li><li>a stale backup mount;</li><li>a consumer outside the capture;</li><li>a pod stuck terminating;</li><li>maintenance unresolvable or not reading back (Routes untouched);</li><li>the happy paths, with the grant kept until the end.</li></ul> **Read-only against dev:** the dry runs match `passb3-precutover` | `state-restore.sh`, `bailout-unswitch.sh`, `bailout-switch.sh`, `which-db.sh`, `test-fake-oc.sh`; §8.3, §14.6 |
 | **V1502 (major)** <ul><li>The off-site copy's pipelines in the pod hid `tar` errors, so one existing and one missing artifact returned 0.</li><li>The download ignored `oc exec` failing.</li><li>The chunk was checked against its own possibly incomplete stream.</li><li>One test stood apart from the others and could reuse an earlier attempt's count.</li></ul> | `offsite-copy.sh`: <ul><li>for each chunk, a source manifest read in the pod separately from the copy: every selected path must exist, every file's SHA-256, with a count and checksum trailer;</li><li>the stream's own status counts;</li><li>a chunk counts only when its extracted files equal the manifest exactly;</li><li>every attempt starts clean;</li><li>`REQUIRED` names the artifacts the set must contain;</li><li>a missing or unreadable path isn't retried.</li></ul> | `test-offsite-copy.sh`, 28 checks: <ul><li>Codex's repro;</li><li>a listed file missing; a regex selecting nothing;</li><li>a REQUIRED artifact uncovered; an unreadable file;</li><li>streams short with status 0, corrupted, or failing;</li><li>a short manifest; a stream that never arrives;</li><li>a filedir name mismatch.</li></ul> Also run with the pod's commands in Debian's dash and Alpine's busybox. **Read-only against dev:** a real php pod (dash), where `lang` copies and verifies and `lang` plus a missing artifact fails with exit 1 | `offsite-copy.sh`, `test-offsite-copy.sh`; §13.3, §14.8 |
 | **V1504 (major)** <ul><li>Pass C returns into a fixture beside legacy dev, but every return tool named legacy dev's own objects: `reverse-version-check` read `deploy/php`, the switch, proofs and maintenance used legacy's php and cron, and the return Job wrote `moodle-data`.</li><li>`LEGACY_NS` or `ENV_CONSUMERS` alone couldn't select the fixture.</li><li>§14.7 named `mdl_sessions`; legacy's tables have no prefix.</li></ul> | <ul><li>**Legacy targets** (`legacy-target.sh`, `targets/*.env`): one bundle per legacy names its php, web, cron, consumers, backup, volumes, paths, database, accounts and return database, and the label that scopes it. `legacy` is legacy's own names, unchanged; `fixture-test` and `fixture-prod` are the names each fixture must be built with.</li><li>Where a fixture exists, `LEGACY_TARGET` is required. A return binds its target and the bundle's SHA-256; a capture records its target and is restored only with it; Routes are opened only under their own target's gate.</li><li>Every return tool and proof takes its names from the target. `legacy-unchanged.sh` proves legacy dev untouched.</li><li>Also: `bailout-unswitch.sh` now loads the return (it used to fall back to a capture named `prereturn`); an interrupted import is journaled; a failed capture leaves nothing behind; the fence checks fail closed on unreadable lists.</li></ul> | **Locally, 53 more checks** (219): an open legacy dev beside a fenced fixture on one server; a full return into the fixture (import, handover, abandoned clean-up) with legacy's objects, maintenance, grants, return database and frozen `moodle` byte-identical afterwards; every refusal (no target, the wrong capture, the wrong target, a fixture Route under legacy's gate, a bundle with an unknown key, a bad value, code in a value, or changed mid-return). **Read-only against dev:** resolves to `legacy`; captures identical to tonight's; the fence check, fence dry run and restore dry run as before; `legacy-unchanged.sh` passes; a return record opened, checked and closed | `legacy-target.sh`, `targets/`, `legacy-unchanged.sh`, `state-capture.sh`, `state-restore.sh`, `which-db.sh`, `legacy-services.sh`, `verify-legacy-fenced.sh`, `legacy-fence-infra.sh`, `frozen-checksums.sh`, `return-guard.sh`, `bailout-*.sh`, `legacy-cleanup.sh`, `unrestrict-routes.sh`, `local-pipeline.sh`, `return-files-job.yaml`; §8.3, §9, §14 |
+| **V1505 (major)** A successful return leaned on legacy's retargeted backup job, whose checks miss a failed dump and whose weekend runs were incomplete; and the frozen pre-cutover dump can't protect work written after legacy reopens | <ul><li>S6 defines "verified": our own set, checked by its content (pipeline status, archive, footer, table list, a local load matching the source; files by hash; the off-site copy against source checksums). Legacy's job, and its incomplete weekly tier, never count.</li><li>§14.8: our own checked set of `moodle_bailout` before legacy reopens.</li><li>While legacy runs on it: one every day, weekends included, until the replatform is retried or a repaired job is proven.</li><li>§15 and E7 follow.</li></ul> | Procedure; its first use is Pass C's full return | S6, E7, §10, §14.8, §15 |
+| **V1506 (major)** A single Valkey that php loses while it keeps its data (a partition, DNS, a NetworkPolicy) can serve entries that weren't invalidated meanwhile; the runbook had no recovery for that and claimed too much | <ul><li>§13.5: how an operator recognises that case (Valkey not restarted, plus slow pages, the friendly page or a network incident) and the recovery: `purge_caches.php` (or `FLUSHALL`), recorded.</li><li>When unsure, purge: it costs a cold cache, never data.</li><li>V1302's claim narrowed.</li><li>The connectivity-loss drill added to the pre-prod cache drills.</li></ul> | Moodle's store read: it reports the failure only through `debugging()`, which production doesn't log; the drill is pre-prod | §0.12, §9, §13.5 |
+| **V1507 (minor)** The drill split wasn't recorded; §9 still asked for two clean runs of the whole matrix; run 2's "Pass B passed" said more than it showed; the soak used a night before its load | <ul><li>§9's exit gate states the split, with an evidence matrix: done, passed, not run, and before test or before prod.</li><li>Patched paths are listed with how they were re-proved; nothing unrun is called passed.</li><li>The decision log records the split.</li><li>Run 2's record is narrowed.</li><li>The soak's nights are the first two after Pass C's load.</li><li>Set A's notes, tonight's included.</li></ul> | n/a (records) | §9, §16, `passb-run-2.md`, the weekly plan |
+| **V1508 (minor)** The daily scan builds from moving branches, so it doesn't certify the exact images a window deploys | <ul><li>`build-exact` scans what it pushed, by digest from the registry, and the environment's pinned Valkey.</li><li>It saves the counts with the digests and commit, and fails on a fixable CRITICAL after saving the digests.</li><li>The window's checklist names the build, the deploy and their commits.</li></ul> | yamllint, shellcheck of the step; its first real run is the next `build-exact` | `build-exact.yml`; §8.2, §9 |
 | S16's check flagged dev's own default image-pull group as an outsider: its name contains the namespace, so it never matched test's | The namespace's own service-account group counts as its automation | Read-only: test → dev clear; prod → dev one user, for the owner before prod's Pass C | `access-diff.sh` |
 
 ## 1. Summary
@@ -811,7 +821,8 @@ The independent review is in [replatform-950003-v15-review.md](replatform-950003
   - **E6** Decommissioning (Phase 5).
   - **E7** Uninstalling `local_githubsync` from legacy test and prod (G1, V503). This happens in the same week, in both
     environments, before any coexistence starts. Each environment is its own approved change with the `CLAUDE.md`
-    prerequisites: a fresh verified backup, a window, maintenance mode, a go/no-go and the rollback below.
+    prerequisites: a fresh verified backup (S6: our own, by content; V1505), a window, maintenance mode, a go/no-go and the
+    rollback below.
     1. Save the plugin's code directory and its tables and `config_plugins` rows to the private folder.
     2. `php admin/cli/uninstall_plugins.php --plugins=local_githubsync --run` in a legacy php pod. Phase 1 confirms the
        exact 4.5 syntax.
@@ -846,6 +857,18 @@ The independent review is in [replatform-950003-v15-review.md](replatform-950003
   verification and undo, approved by the owner individually. Read-only inspection never needs approval.
 - **S6. Test and prod need full preparation:** a fresh verified backup (database **and** moodledata), an agreed window,
   maintenance mode, a go/no-go and a written rollback.
+  - **"Verified" means our own set, verified by its content (V1505).** Legacy's backup job is never that evidence. It
+    checks the gzip stream, not the dump, and on 2026-11-30 its weekend runs were found incomplete. Retargeting it
+    changes the database name, not those defects. Its incomplete weekly tier counts as recovery evidence nowhere in this
+    runbook.
+  - **A database set counts** when all of these hold:
+    - the dump ran with `--single-transaction`, and every stage of its pipeline succeeded: dump, compression, transfer;
+    - the archive tests whole and the dump's completion footer is present;
+    - its table list equals the source's;
+    - it loads into a local MariaDB 10.6.20, and the per-table checksums or counts there equal the frozen source's.
+  - **Its files** count when every referenced hash is present with the right SHA-1, alongside `secret/` and `lang/`.
+  - **The off-site copy** counts when it is checked against checksums read in the source (`offsite-copy.sh` with
+    `REQUIRED`).
 - **S7. Exact code, both directions.** Each environment's new image runs exactly the Moodle core and plugin code its legacy
   side runs (§8.2). No step upgrades a copy, the pipeline stops on any version mismatch, and nothing runs `upgrade.php`
   automatically (C13). **No Moodle upgrade on either side during a bail-out window**, because the reverse migration needs
@@ -1581,6 +1604,13 @@ which happens as its own approved step.
   environment) does this, builds php, web and cron for `linux/amd64`, checks `version.php` and the exclusions inside the
   image, pushes only when registry credentials exist, and lists the digests for `values-950003-<env>.yaml`. It deploys
   nothing and never runs `upgrade.php`.
+  - **It scans what it pushed (V1508).** The daily `image-scan` builds from moving branches, so its green result doesn't
+    certify these images.
+  - `build-exact` scans each pushed image **by digest from the registry**, and that environment's pinned Valkey, with
+    the same Trivy as `image-scan`. It saves the fixable CRITICAL and HIGH counts with the digests and its commit (artifact
+    `scan-<env>`).
+  - A fixable CRITICAL, or an image it can't scan, turns the run red **after** the digests are saved. A window's
+    go/no-go sees it, and only the owner's explicit acceptance can carry it.
   *First CI run, 2026-11-25 (`build-exact`, prod, run 45723409399): the tree matched, php/web/cron built for amd64,
   `version.php` read `2024100711.04` in the image, GitHub sync and `info/` absent; not pushed (no registry credentials).*
 - **Keeping images patched (owner decision 2026-11-25: near-daily patching):** every base image is pinned by tag **and**
@@ -2340,7 +2370,10 @@ created with `--internal`, so it has no route to the internet.
        second it goes; slower but successful pages while it's down; nobody logged out. **Count how the failures show**
        (the friendly page's 500, Moodle's own error page with a 404, or a cut-off page) and record the mix (self-review
        V1304). **Staleness:** change a gradebook category and a course category in one session, restart Valkey, and
-       check another open session sees both changes (V1301);
+       check another open session sees both changes (V1301). **Retained-cache connectivity loss (V1506):**
+       - cut php off from a running Valkey with a NetworkPolicy for five minutes, and make the same two changes;
+       - restore the connection, record whether the other session reads stale values, and how long they stay;
+       - follow §13.5: detect the case from its signals, purge, and confirm both changes read fresh;
     2. **sessions:** several requests sharing one session (a quiz page with autosave), many sessions, a long request, a
        php pod killed mid-request; lock waits and connections against `max_connections`;
     3. **the nightly pause with database sessions:** idle logged-in users don't hold it; an in-flight request and a lock
@@ -2457,7 +2490,10 @@ created with `--internal`, so it has no route to the internet.
   - **Delete the copy (S16),** dated in the window log: release and every PVC, restore drill, fixture database and PVC.
     Pass C for prod doesn't start until test's copy is gone.
 - **Soak: two nights, alongside Pass B and Pass C, not after them (K1).** A week of an idle dev site adds little, so what
-  a week would show is triggered instead, and test's bail-out window is prod's soak with real use (§11 needs it closed):
+  a week would show is triggered instead, and test's bail-out window is prod's soak with real use (§11 needs it closed).
+  **The two nights are the first two 02:30 pauses after Pass C's load completes** (V1507): a Wednesday-evening load
+  can't use Wednesday's 02:30. Its nights are Thursday and Friday, and 48 hours of metrics end after a Friday 17:00
+  start, so test's window then moves to Monday. A load finished by Tuesday evening gives Wednesday and Thursday.
   - **every scheduled task run once** with `admin/cli/scheduled_task.php --execute=…`, guard on and no internet; `task_log`
     shows no failures and no outbound attempt;
   - a pgBackRest full, differential and incremental backup **triggered by hand**; the repository's peak use measured;
@@ -2470,11 +2506,64 @@ created with `--internal`, so it has no route to the internet.
 
   The stack must be in its normal state at 02:30 on both nights; Pass B fences are scheduled around that.
 - **Operator checklist:** a one-page checklist per window, kept beside this runbook, so a tired operator doesn't have to
-  reconcile §11, §13 and §14.
+  reconcile §11, §13 and §14. It names exactly what runs (V1508, review answer 6):
+  - the `build-exact` run, its commit, its four digests and its scan counts;
+  - the `deploy-950003` run and its commit, which must be the commit whose scripts and chart were tested;
+  - the captures, the legacy target and every command, with its verification and the latest-abort time.
 
-**Exit gate:** two clean Pass B runs as above; Pass C passed for each target (test before test's window, prod before
-prod's); **the load test passed before prod's window** (not before test's, owner 2026-11-30); measured window, return
-and pause durations the owner accepts; the S12 restore demonstrated; and sign-off from reviewers and the owner.
+**Exit gate, as the owner split it (2026-11-30, V1507).** Window 1 and run 2 found and repaired defects, so they are
+not two clean runs of the whole matrix above. Each exercise counts for what it actually proved:
+- **Before test's window:**
+  - Pass B's forward path and ordinary return;
+  - Set A's drills;
+  - Pass C for test, including its full return into the fixture, its S12 restore and its two soak nights;
+  - durations the owner accepts;
+  - sign-off.
+- **Before prod's window:**
+  - all of the above for prod (its own Pass C);
+  - the deferred drills (abandonment, backup pause, cache and session faults, Pass B-HA);
+  - the load test (owner, 2026-11-30).
+
+Test's window therefore isn't a guarantee of a lossless return along the paths not yet rehearsed: abandonment with legacy
+PHP or Galera down, and backup-pause or cache faults.
+
+| Exercise | Status | Evidence | Needed before |
+|---|---|---|---|
+| Forward cutover to CP3, the commit point, live use | Done | Pass B window 1 and run 2 (2026-11-26/27) | test |
+| An ordinary full return to legacy | Done with v1.5's tools | Run 2. Since then V1501, V1503 and V1504 rewrote its paths. They are re-proved locally (219 checks) and on Galera (drill 4). The whole path runs again in Pass C's return into the fixture | test |
+| CP1 rollback | Passed | Set A drill 1, 2026-11-30 | test |
+| CP2 no-go with new php at 0, Postgres shut down and a failed Helm rollout, then the rollback | Passed: legacy open 19 s after the rollback | Set A drills 2 and 3 | test |
+| An import interrupted halfway, recovered with `--abort` | Passed | Set A drill 4, 2026-12-01. Interrupted at 250 of 511 tables; the guarded drop replicated to all 5 nodes; frozen `moodle` matched 511 of 511 tables | test |
+| Out-of-scope SQL denied to the import account | Passed: 16 of 16 as expected, 14 of them refusals | Set A drill 5 | test |
+| Pass B's copy discarded | Done: 17 GiB freed | Set A step 6 | n/a |
+| Pass C for test: fixture, full return, S12 restore, largest `.mbz`, timings | Not run | | test |
+| Two soak nights (K1) | Not run | Pass C's first two 02:30 pauses | test |
+| Abandoned-return scenarios (V504, V601–V605): legacy PHP down, Galera unreachable, a long request, ELM | Not run | | prod |
+| Backup-pause edge cases (V801–V804), rotation and capacity | Not run | | prod |
+| Valkey and session faults under traffic (V1301, V1304, V1506) | Not run | | prod |
+| Pass B-HA (failover, evictions) and the load test | Not run | Platform Services' slot | prod |
+
+**Set A's notes (2026-11-30 to 12-01)**, for every later window:
+- **Drain before E2.** In drill 1, cron went to 0 before the drain finished, and one scheduled task was killed; Moodle
+  cleared it on the next cron. The drain is checked in SQL: no scheduled task running and no ad hoc task started, within
+  15 minutes.
+- **After a database-only reset:**
+  - a CP2 retry needs `allow_host_change=true` (V1008), because the release kept run 2's public host;
+  - the new moodledata's `climaintenance.html` must be cleared too. Run 2's was still there and kept even admins out.
+- **Delete the `rp-*` Jobs before `helm uninstall`.** A completed Job's pod held the moodledata PVC in Terminating, and
+  Helm's `--wait` timed out.
+- **Large ConfigMaps** (the copy Job's hash list, up to about 480 KB): make them with `oc create` and change them with
+  `oc replace`, never `oc apply`. Apply copies the whole object into an annotation capped at 256 KiB.
+- **Drill 4:**
+  - the interrupted import's database session in the Galera pod ended within about 25 s and added no tables. The
+    abort's wait (up to 120 s) covers it;
+  - the journal didn't record the interruption. Fixed in V1504.
+- **Drill 5:** four statements named `moodle.mdl_config`, a table that doesn't exist because legacy's tables have no
+  prefix. MariaDB checks privileges first, so the refusal (1142) still proves there was no privilege; with one, the
+  answer would have been 1146. Next time, name `moodle.config`.
+- **The OpenShift login expired mid-evening.**
+  - The owner logged in again in their own terminal; a token is never pasted into a chat.
+  - A capture that failed on the expiry left a partial folder that blocked the retry. Fixed in V1504.
 
 ## 10. Phase 3: 950003-test (production-grade)
 
@@ -2484,7 +2573,7 @@ and pause durations the owner accepts; the S12 restore demonstrated; and sign-of
     minute at 02:30 each night while its backup runs (J1);
   - agree the window: from 17:00 Pacific, running overnight if needed; the site must be back by business hours (K2);
   - **E7 done in both test and prod** (G1);
-  - take fresh verified backups of the database **and** moodledata;
+  - take fresh verified backups of the database **and** moodledata: our own, checked by content (S6, V1505);
   - build the test recovery package (S8), and pass Pass C for test (J3);
   - provision and verify test's static fence page (S13; test has none as of 2026-11-25);
   - confirm the quota (test fits).
@@ -2610,6 +2699,41 @@ The timings are placeholders until Phase 1 measures them. Every step is approved
    - both Routes.
 5. The health monitor stays at 0 until the owner decides whether the replatform continues (E4 restoration condition).
 6. Afterwards, if wanted, release the new stack with `helm uninstall` (its PVCs are kept until the owner decides).
+
+### 13.5 Running the new site through its bail-out window (V1506, review answer 3)
+**Every night, weekends included** (don't wait for the three- and five-day pair-age alerts to find a missed first
+backup):
+- the backup pause ran within its limits and published a usable set;
+- the backup space and the newest set's age;
+- new errors in the PHP and cron logs;
+- the daily `reverse-precheck.sh` (§14.0).
+
+Record each check in the window log.
+
+**After Valkey was unreachable but kept its data: purge the caches.**
+- A Valkey that stops answering is restarted by its liveness probe and comes back **empty**, so it can't serve anything
+  stale (V1302).
+- The case that needs action is php losing Valkey while Valkey keeps running with its data: a network, DNS or
+  NetworkPolicy fault, or a Service with no endpoints. Moodle then works through its dummy store, so a change made
+  meanwhile invalidates nothing in Valkey. Once php reconnects, Valkey can serve those stale entries.
+- Moodle logs nothing by default: `cachestore_redis` reports the failure through `debugging()`, which production
+  doesn't log.
+
+So treat it as that case if **all** of these hold:
+1. the Valkey pod did **not** restart through the incident: same pod, same restart count, and `valkey-cli INFO server`
+   uptime spans it;
+2. php may have been cut off from it, shown by any of these:
+   - pages about a second slower than usual (Moodle's connection timeout) or the friendly error page;
+   - a network, DNS, NetworkPolicy, Service or node incident (including Platform Services' notices);
+   - a change to the policies or Services around php or Valkey.
+
+Then, before calling the incident closed:
+- run `php admin/cli/purge_caches.php` in a php pod. It empties every Moodle cache, Valkey's included. If PHP can't run,
+  use `valkey-cli FLUSHALL` in the Valkey pod instead;
+- record it in the window log.
+
+When unsure, purge. It costs a cold cache, slower pages for a minute or two, and never data: sessions are in Postgres
+(v1.3). A Valkey restart needs no purge.
 
 ## 14. Return after the commit point (a second migration, D2)
 
@@ -2760,8 +2884,15 @@ Redis is already running (D1).
 Legacy has **no** outbound guard, so nobody triggers completions during these checks.
 
 ### 14.8 Go/no-go 2 and separate approval: reopen legacy
-1. **Recovery set first (S12, DR05):** a verified backup of `moodle_bailout` from the retargeted backup job, plus the
-   matching moodledata, checksummed, with the off-site copy on the owner's encrypted disk (`offsite-copy.sh`, as §13.3).
+1. **Recovery set first (S12, DR05, V1505).** Take our own consistent dump of `moodle_bailout` while legacy is still in
+   maintenance after the handover, and verify it by content (S6):
+   - it loads into a local MariaDB, and its per-table checksums equal Galera's (`frozen-checksums.sh record` with
+     `DB=moodle_bailout` on both sides);
+   - legacy's moodledata has every hash that `moodle_bailout.files` references, with `secret/` and `lang/`;
+   - everything is checksummed, and the off-site copy is on the owner's encrypted disk (`offsite-copy.sh` with
+     `REQUIRED`, as §13.3).
+
+   A run of the retargeted backup job doesn't count. Retargeting changed the database's name, not the job's defects.
 2. **Record the commit first** (V1501): `RETURN_ID=<id> return-guard.sh commit`.
    - It needs a proven handover. It tags `moodle_bailout` `live`, so abort and clean-up refuse it from then on, even
      paused with nobody connected. Retiring it later is a separately planned change with its own backup.
@@ -2773,6 +2904,13 @@ Legacy has **no** outbound guard, so nobody triggers completions during these ch
    consumer, and the backup stays retargeted.** Only Routes, maintenance mode and cron come from `precutover`. Announce.
 
 **This is the return's commit point.** After it, going back to the new stack is another migration.
+
+**Backups while legacy runs on the returned database (V1505).** The frozen pre-cutover set can't protect anything
+written after legacy reopens. Until the replatform is retried, or a repaired backup job is proven in dev:
+- the operator takes the §14.8 checked set of `moodle_bailout` with its files **every day, weekends included**, and sends
+  each set off-site;
+- the retargeted job keeps running alongside, but isn't counted;
+- a day without a verified set is an incident for the owner.
 
 ### 14.9 ELM reconciliation (RB11, V605)
 **This follows every return attempt that fenced the new stack after the commit point, whether the return succeeded or was
@@ -2849,8 +2987,10 @@ If the new site cannot resume and the return cannot complete:
 - **Reviewer-only access (S15):** other addresses are refused on every restricted Route; a non-reviewer admin from an
   allowed address is refused too (G2); and `reviewer-write-check.sql` finds no writes by anyone outside the reviewer list
   before the commit point.
-- **After a return (DR05, V506):** every consumer in `db-consumers.md` reports `moodle_bailout`, cron through its probe;
-  legacy's scheduled database backup targets `moodle_bailout` and has completed once, verified.
+- **After a return (DR05, V506, V1505):**
+  - every consumer in `db-consumers.md` reports `moodle_bailout`, cron through its probe;
+  - legacy's scheduled backup targets `moodle_bailout`, but the recovery evidence is our own checked sets (§14.8): the
+    first one before legacy reopens, then one for every day since.
 - **Login:** SSO ("BC Government Login") on the public hostnames and the local admin account.
 - **Courses:** course pages, images and files; H5P (`mod_hvp` and core); lessons, books and quizzes, including an attempt;
   grades; search; reports, including `report_allbackups`; document conversion (unoconv, Ghostscript).
@@ -2932,6 +3072,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-11-26 | 950003 image home: Artifactory `m950-learning/psa-moodle` (legacy's project; its pull secret is in all three namespaces); every 950003 image by digest, ops included; Valkey 7.2.16 through the same project | Owner |
 | 2026-11-26 | php-fpm metrics sidecar off in 950003: its only image is unmaintained and carries CRITICAL CVEs | Owner |
 | 2026-11-26 | Pass A setup approved and done: Artifactory credentials copied from the platform-managed account into the repository secrets; `psa-moodle-deployer` (admin in `950003-dev` only) and its token; GitHub environment `950003-dev` with the owner as required reviewer | Owner |
+| 2026-11-30 | **Drill split.** Before test's window: Set A (the CP1 and CP2 rollbacks, new PHP and Postgres unavailable, a failed Helm rollout, an interrupted import, out-of-scope SQL). Before prod's window: the abandonment, backup-pause, cache and session, and HA drills. Recorded with the evidence matrix in §9 (V1507) | Owner |
 | 2026-11-30 | The load test gates **prod's** window, not Pass C or test's window: Platform Services is backlogged (prod quota request of 2026-11-25 still waiting) and test's users are a handful of course developers. One email the same day chases the quota and books the test | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
