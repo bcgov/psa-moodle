@@ -23,6 +23,10 @@
 #   3. the chunk counts only when its tar extracts cleanly and the extracted files equal the manifest exactly: the same
 #      paths, each with the same SHA-256. Otherwise it is fetched again, up to 3 times (the manifest too).
 # Keep chunks to tens of MiB.
+# 2026-12-01 (test's Set B copy): one file's 62 MiB stream arrived 0.4 to 1.3 MiB short three times running, with status
+# 0, while the same `oc exec` with a pause before the pod's command exits arrived whole every time: whatever is still in
+# transit when the command exits is lost. So the pod's commands pause before they exit (OFFSITE_PAUSE seconds, default
+# 2); the checks above still decide whether a chunk counts.
 #
 # Writes <dest>/part-NN.tar, <dest>/manifest.sha256 (the source manifest: private, it names paths) and
 # <dest>/SHA256SUMS.txt (the parts); extracts everything into <dest>/verify and checks it against the manifest, REQUIRED
@@ -35,13 +39,17 @@ umask 077
 mkdir -p "$DEST"; [ -z "$(ls -A "$DEST" 2>/dev/null)" ] || { echo "$DEST is not empty" >&2; exit 2; }
 c=(); [ -n "${CONTAINER:-}" ] && c=(-c "$CONTAINER")
 LIST=${LIST:-}
+PAUSE=${OFFSITE_PAUSE:-2}
+[[ "$PAUSE" =~ ^[0-9]+$ ]] || { echo "OFFSITE_PAUSE must be a whole number of seconds" >&2; exit 2; }
 REQUIRED=${REQUIRED:-}
 [ -z "$REQUIRED" ] || [ -s "$REQUIRED" ] || { echo "REQUIRED file $REQUIRED is missing or empty" >&2; exit 2; }
 FAIL="$DEST/failures.txt"; : > "$FAIL"
 
-# In the pod: select the chunk's paths ($1 root, $2 chunk, $3 list or empty) and require every one to exist.
+# In the pod: select the chunk's paths ($1 root, $2 chunk, $3 list or empty; $4 the pause before exit) and require
+# every one to exist.
 # shellcheck disable=SC2016  # expanded by the pod's shell
-SELECT='cd "$1" || exit 1
+SELECT='pause=$4
+cd "$1" || exit 1
 if [ -n "$3" ]; then
   sel=$(grep -E "$2" "$3") || { echo "the regex selects nothing in the list, or the list is unreadable: $2" >&2; exit 3; }
   set -f; IFS="
@@ -56,11 +64,12 @@ for p in "$@"; do [ -e "$p" ] || { echo "missing in the pod: $p" >&2; exit 3; };
 MANIFEST="$SELECT"'m=$(find "$@" -type f -exec sha256sum {} +) || exit 4
 [ -n "$m" ] || { echo "the chunk selects no files" >&2; exit 3; }
 printf "%s\n" "$m"
-printf "END %s %s\n" "$(printf "%s\n" "$m" | wc -l | tr -d " ")" "$(printf "%s\n" "$m" | sha256sum | cut -d" " -f1)"'
+printf "END %s %s\n" "$(printf "%s\n" "$m" | wc -l | tr -d " ")" "$(printf "%s\n" "$m" | sha256sum | cut -d" " -f1)"
+sleep "$pause"'
 # shellcheck disable=SC2016
-STREAM="$SELECT"'exec tar -cf - "$@"'
+STREAM="$SELECT"'tar -cf - "$@"; rc=$?; sleep "$pause"; exit "$rc"'
 
-remote() { oc exec -n "$NS" "$POD" ${c[@]+"${c[@]}"} -- sh -c "$1" sh "$ROOT" "$2" "$LIST"; }
+remote() { oc exec -n "$NS" "$POD" ${c[@]+"${c[@]}"} -- sh -c "$1" sh "$ROOT" "$2" "$LIST" "$PAUSE"; }
 norm() { sed -E 's#^([0-9a-f]{64})  (\./)?#\1  #' | LC_ALL=C sort; }   # "<sha256>  <path>", sorted, no leading ./
 manifest_ok() {  # <file>: the trailer is intact and matches the lines before it; strips it
   local last

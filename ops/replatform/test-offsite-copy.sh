@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local tests for offsite-copy.sh (review V1502). A fake `oc` runs the pod's commands locally against a test tree and
 # injects the faults: a stream that arrives short or corrupted with exit status 0 (Pass B run 2), an exec that fails, a
-# manifest that arrives short, a path missing or unreadable in the "pod". Nothing here can reach a cluster.
+# manifest that arrives short, a path missing or unreadable in the "pod", and the exit race (2026-12-01: output still in
+# transit when the pod's command exits is lost). Nothing here can reach a cluster.
 #
 #   ops/replatform/test-offsite-copy.sh      exit 0 when every case behaves as expected (well under a minute)
 #   POD_IMAGE=<image> ops/replatform/test-offsite-copy.sh   the pod's commands run in that image instead (podman),
@@ -11,7 +12,22 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d "${RG_TEST_DIR:-${TMPDIR:-/tmp}}/offsite-test.XXXXXX")
 trap 'chmod -R u+w "$W" 2>/dev/null || true; rm -rf "$W"' EXIT
 export KUBECONFIG=/dev/null FAKE="$W/fake" PATH="$W/bin:$PATH" POD_DIR="$W/pod" POD_IMAGE=${POD_IMAGE:-}
+export OFFSITE_PAUSE=0   # the pause before the pod's commands exit; only the exit-race cases need one
 mkdir -p "$W/bin" "$FAKE"
+# The exit race: copies its input on, but whatever arrived less than D seconds before end of input (the pod's command
+# exiting) is lost, as `oc exec` lost a 62 MiB stream's last MiB on 2026-12-01.
+cat > "$FAKE/race.py" <<'PY'
+import sys, time
+D = float(sys.argv[1]); held = []; out = sys.stdout.buffer; inp = sys.stdin.buffer.raw
+while True:
+    b = inp.read(65536); now = time.monotonic()
+    while held and now - held[0][0] >= D:
+        out.write(held.pop(0)[1])
+    if not b:
+        break
+    held.append((now, b))
+out.flush()
+PY
 # The pod has sha256sum; macOS has shasum.
 printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$W/bin/sha256sum"; chmod 755 "$W/bin/sha256sum"
 cat > "$W/bin/oc" <<'EOF'
@@ -24,8 +40,9 @@ kind=manifest; case "${3:-}" in *"tar -cf"*) kind=stream ;; esac
 once() { if [ -f "$FAKE/$1" ]; then rm -f "$FAKE/$1"; return 0; fi; return 1; }
 if [ "$kind" = stream ] && once fail-exec-once; then echo "error: injected exec failure" >&2; exit 1; fi
 out=$(mktemp "$FAKE/out.XXXXXX")
-if [ -n "$POD_IMAGE" ]; then podman run --rm -i -v "$POD_DIR:$POD_DIR" "$POD_IMAGE" "$@" > "$out"; rc=$?
-else "$@" > "$out"; rc=$?; fi
+race=(cat); [ -f "$FAKE/exit-race" ] && race=(python3 -I "$FAKE/race.py" 0.5)
+if [ -n "$POD_IMAGE" ]; then podman run --rm -i -v "$POD_DIR:$POD_DIR" "$POD_IMAGE" "$@" | "${race[@]}" > "$out"; rc=${PIPESTATUS[0]}
+else "$@" | "${race[@]}" > "$out"; rc=${PIPESTATUS[0]}; fi
 if [ "$kind" = stream ] && { once truncate-once || [ -f "$FAKE/truncate-always" ]; }; then
   head -c $(($(wc -c < "$out") / 2)) "$out"; rm -f "$out"; exit 0          # short, with exit status 0
 fi
@@ -110,6 +127,14 @@ touch "$FAKE/truncate-always"
 run fail "a stream that never arrives whole" "$L" -- '^db$'
 says "failed 3 times"
 rm -f "$FAKE/truncate-always"
+touch "$FAKE/exit-race"
+run fail "the exit race without a pause: the output still in transit at exit is lost (2026-12-01)" "$L" OFFSITE_PAUSE=0 -- '^db$'
+says "no source manifest"
+run pass "the exit race with a pause before exit: manifests and streams arrive whole" "$L" "$R" OFFSITE_PAUSE=1 -- '^filedir/' '^(lang|secret|db)$'
+says "files: 10 in the source manifest, 10 extracted; required: 4 of 4; filedir SHA-1 checked: 6, mismatches: 0"
+rm -f "$FAKE/exit-race"
+run fail "a pause that isn't a whole number of seconds is refused" OFFSITE_PAUSE=1.5 -- 'lang'
+says "OFFSITE_PAUSE must be a whole number of seconds"
 
 echo "== content and destination"
 victim=$(grep -m1 '^filedir/' "$POD/list.txt"); head -c 4096 /dev/urandom > "$POD/$victim"

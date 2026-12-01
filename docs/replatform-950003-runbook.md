@@ -770,6 +770,7 @@ for test above all.
 | **V1507 (minor)** The drill split wasn't recorded; §9 still asked for two clean runs of the whole matrix; run 2's "Pass B passed" said more than it showed; the soak used a night before its load | <ul><li>§9's exit gate states the split, with an evidence matrix: done, passed, not run, and before test or before prod.</li><li>Patched paths are listed with how they were re-proved; nothing unrun is called passed.</li><li>The decision log records the split.</li><li>Run 2's record is narrowed.</li><li>The soak's nights are the first two after Pass C's load.</li><li>Set A's notes, tonight's included.</li></ul> | n/a (records) | §9, §16, `passb-run-2.md`, the weekly plan |
 | **V1508 (minor)** The daily scan builds from moving branches, so it doesn't certify the exact images a window deploys | <ul><li>`build-exact` scans what it pushed, by digest from the registry, and the environment's pinned Valkey.</li><li>It saves the counts with the digests and commit, and fails on a fixable CRITICAL after saving the digests.</li><li>The window's checklist names the build, the deploy and their commits.</li></ul> | yamllint, shellcheck of the step; its first real run is the next `build-exact` | `build-exact.yml`; §8.2, §9 |
 | S16's check flagged dev's own default image-pull group as an outsider: its name contains the namespace, so it never matched test's | The namespace's own service-account group counts as its automation | Read-only: test → dev clear; prod → dev one user, for the owner before prod's Pass C | `access-diff.sh` |
+| Set B (2026-12-01): one 62 MiB file's stream arrived 0.4 to 1.3 MiB short three times with status 0; test's `lang/` is empty, which `fixture.sh check` refused; the first build's code extraction failed on the archive's `./` entry (GNU tar 1.35, not the volume root's owner) | <ul><li>`offsite-copy.sh`: the pod's commands pause 2 s (`OFFSITE_PAUSE`) before they exit, since whatever is still in transit at exit is lost (the exit race);</li><li>`fixture.sh check` requires `filedir/` and `secret/`, and counts `lang/`.</li><li>`fixture.sh` extracts the code with `--strip-components=1`; `check` confirms every member is under `./`.</li></ul> | <ul><li>Read-only on test: short twice without the pause, whole twice with it.</li><li>`test-offsite-copy.sh` 34 checks, 6 new: the race reproduced, failing without the pause and whole with it; dash and busybox, 32 checks each.</li><li>`test-fixture.sh` 183 checks, its volumes' stand-in now Debian trixie as a non-root user: the old extraction fails there as in dev.</li><li>Test's copy: 133 chunks, 7,233 files, no retries.</li></ul> | `offsite-copy.sh`, `fixture.sh`; §0.14 |
 
 
 **Also in v1.6: the Pass C fixture builder (2026-12-01).** `fixture.sh` builds, checks and deletes a target's isolated
@@ -792,6 +793,64 @@ transform, `fixture.jq`, and `restart-proof.sh` now proves a fixture against tha
 
 The run also found a fault in the restart proof that predates the fixture: a template difference ended the script
 before it printed what differed.
+
+**Set B step 1: test's data (2026-12-01, read-only on test; owner's go without waiting for 17:00).** Test was in
+maintenance, with no log events since 09:05.
+
+**The dump** (`mariadb-dump --single-transaction` on `mariadb-galera-4`, the 2026-11-17 method) took 3 s: 10 MB
+compressed, 72 MiB uncompressed.
+- It has the footer and the same 713 tables as live, with no views or triggers.
+- Its rows equal live's in 712 tables. The exception is `task_log`, where cron wrote 19 rows after the snapshot, as on
+  17 November.
+- It loads into a local MariaDB 10.6.20, where every table's rows equal the dump's.
+- It references 7,241 files (1,708 MiB), none with two sizes. Nine are missing from test's own filedir, so the fixture
+  lacks the same nine.
+
+**The files** (`offsite-copy.sh`, 133 chunks of at most 64 named files and 32 MiB) arrived complete: 7,233 files, every
+SHA-1 right, no retries, in 15 minutes. Test's `lang/` is empty, as prod's is.
+
+The copy needed two fixes:
+- **The `oc exec` exit race.** On the first attempt, one 62 MiB file arrived 0.4 to 1.3 MiB short three times, with
+  status 0. Read-only on test, the same `oc exec` arrived short twice when the pod's command exited at once, and whole
+  twice with a 3 s pause before it exited. Whatever is still in transit when the command exits is lost: this is also
+  what cut Pass B run 2's 130 MiB streams.
+  - The pod's commands now pause 2 s before they exit (`OFFSITE_PAUSE`), and a chunk still counts only against the
+    source manifest.
+  - `test-offsite-copy.sh` has 34 checks; the 6 new ones reproduce the race: the copy fails without the pause and
+    arrives whole with it. Under dash and busybox, 32 checks each.
+  - Chunks named path by path (3.5 KB each) were first copied read-only from dev: 128 files, every SHA-1 right.
+- **`fixture.sh check` no longer requires files in `lang/`.** `filedir/` and `secret/` are still required.
+  `test-fixture.sh` now has 183 checks.
+
+**The first `build --apply` stopped in phase 4, safely.** Phases 1 to 3 had completed:
+- the three images were in dev's registry, read back by their digests;
+- all 22 objects existed, with the Deployments at 0;
+- `moodle_fx_test` was loaded as its own account in 31 s, with 713 tables on all 5 nodes.
+
+The code archive's root entry `./` has mode 777. The loader runs as the namespace's unprivileged user, which doesn't own
+the volume's root. GNU tar 1.35 (the php image is Debian trixie) changes an existing directory's mode even with
+`--no-overwrite-dir`, so the extraction failed with "Cannot change mode to rwxrwxrwx". The tests had extracted as root,
+with tar 1.30.
+
+Now:
+- the code is extracted with `--strip-components=1`, and `check` first confirms every member is under `./`;
+- the tests' volume stand-in runs Debian trixie as a non-root user on root-owned volumes;
+- with the old extraction the tests fail exactly as dev did, and with the fix they pass.
+
+**The resumed build passed (17:47Z to 17:59Z, 13 minutes).**
+- Phases 1 to 3 recognised their work.
+- The failed attempt had in fact extracted all the code: file for file, the volume equals the package's 30,532 files. The
+  data volume equals the copy's 7,233.
+- php and the cron probe are on `moodle_fx_test` (version 2024100711.03).
+- The restart proof's checks passed: templates equal the package, images by digest, the code exactly, the login page
+  (HTTP 200 under test's host name), and a cron run.
+
+**Then the restart proof with `--apply`** (the owner's separate approval) replaced one php, one web and one cron pod of
+the fixture's own. The fresh pods passed every check again. `legacy-unchanged.sh 950003-dev passc-test-legacy` passed
+after the build and again after the pod replacement.
+
+**Dev's binlogs:** the purge and the corrected expiry are in §9 "Isolated legacy fixture". The S16 gate, run again
+before the build, is clear for test → dev.
 
 ## 1. Summary
 
@@ -2144,7 +2203,8 @@ created with `--internal`, so it has no route to the internet.
         that label.
 
       The return tooling finds the fixture only through that bundle.
-    - a moodledata PVC of about 4 GiB with the target's referenced files, `secret/` and `lang/`;
+    - a moodledata PVC of about 4 GiB with the target's referenced files, `secret/`, and `lang/` when the target has files
+      there (test's and prod's `lang/` are empty: their language customisations live in `tool_customlang`);
     - no public Route; at most a restricted temporary Route for reviewer addresses (S15). Reviewers sign in with the local
       admin account, because SSO is registered only for the target's own hostnames;
     - an egress NetworkPolicy that selects only the fixture's pods and allows DNS and legacy dev's Galera pods on port
@@ -2156,14 +2216,20 @@ created with `--internal`, so it has no route to the internet.
 
       It needs the target's **dump and verified file copy first**: Set B's read-only extraction from the target (the
       dump and `offsite-copy.sh`) comes before the fixture, not after.
-    - **Galera free space (read-only, 2026-12-01).** Free on dev's nodes: 0, 1 and 3 about 1.79 GiB each; 2 and 4
-      about 4.3 GiB each.
-      - Nodes 0, 1 and 3 still hold 1 GiB binlogs from 13 to 27 November, past the 1-day expiry, because those nodes
-        haven't restarted since. Test's and prod's nodes are healthy: two recent binlogs each, 4.5 to 6.9 GiB free.
-      - `check` wants twice the dump (its data and its binlog) plus 1 GiB on every node. Test's `moodle` is 237 MB on
-        disk, so its dump should pass narrowly.
-      - **Owner's option before the build:** `PURGE BINARY LOGS BEFORE NOW() - INTERVAL 1 DAY` on nodes 0, 1 and 3
-        frees about 2.5 to 3 GiB each. Dev's Galera doesn't use binlogs for replication or backups.
+    - **Galera free space (2026-12-01).** In the morning (read-only), dev's nodes 0, 1 and 3 had about 1.79 GiB free
+      each, and nodes 2 and 4 about 4.3 GiB.
+      - Each node keeps **14 days** of binlogs (`expire_logs_days=14`; this section first said 1 day, wrongly) and
+        purges only when it rotates. So nodes 0, 1 and 3 still held 1 GiB binlogs from 13 November. Test's and
+        prod's nodes are healthy: two recent binlogs each, 4.5 to 6.9 GiB free.
+      - Nodes 1 and 3 purged their 13 November binlog themselves, at a rotation at 08:51Z.
+      - **The owner approved purging the expired binlogs.** `PURGE BINARY LOGS BEFORE NOW() - INTERVAL 14 DAY` on nodes
+        0, 1 and 3 removed only node 0's, so node 0 went from 1.7 GiB free to 2.7 GiB. Afterwards nodes 0, 1 and 3
+        each had about 2.7 GiB free, all Synced.
+      - `check` wants twice the dump (its data and its binlog) plus 1 GiB on every node. Test's dump is 72 MiB, so it
+        needs about 1.2 GiB.
+      - **Before prod's Pass C,** the owner may choose a wider purge of logs that haven't expired:
+        `INTERVAL 1 DAY` frees about 2 to 3.5 GiB a node. Dev's Galera doesn't use binlogs for replication or
+        backups.
     - **Before prod's fixture:**
       - Prod's dump carries `trg_log_completion_criteria_delete`. With binary logging on, an account without SUPER
         can't create a trigger (error 1419), so loading as the fixture's account stops there.

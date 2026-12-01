@@ -18,7 +18,8 @@
 # <package>  the target's recovery package (recovery-package.sh 950003-<target>): manifests, image copies, code
 # <dump>     the target's verified dump: `mariadb-dump --single-transaction ... moodle | gzip`, one database, footer
 # <files>    the target's verified moodledata copy (offsite-copy.sh: part-NN.tar, SHA256SUMS.txt, manifest.sha256),
-#            its referenced filedir plus secret/ and lang/
+#            its referenced filedir plus secret/, and lang/ if the target has files there (test's and prod's lang/ are
+#            empty: their language customisations live in the database, tool_customlang)
 #
 # What it builds is fixture.jq's render of the package, nothing else; the recorded differences are listed there. The
 # php-fpm pool still names redis-proxy for sessions (php_value, which Moodle's file handler overrides per request), and
@@ -37,7 +38,7 @@
 #                 parts into the fixture's volumes; each volume then equals its list file for file (SHA-256, in the pod)
 #   5. start      php, web and cron at 1; which-db.php and the cron probe on moodle_fx_<t>; restart-proof.sh's checks
 # check (read-only): the bundle; the package's checksums and source; the render; the dump (footer, nothing outside its
-#   own database, its tables); the files (parts, manifest, secret/ and lang/, size); no live selector reaches a fixture
+#   own database, its tables); the files (parts, manifest, filedir/ and secret/, size); no live selector reaches a fixture
 #   pod and no fixture selector reaches a live pod; no other egress policy selects fixture pods; Galera: its Service, 5
 #   nodes Synced, free space on every node for the dump twice over (data and binlog) plus a reserve; the quota; and
 #   what of the fixture exists already, including its databases and accounts.
@@ -117,6 +118,10 @@ check_package() {  # <package> (its source namespace is checked by render)
   [ -f "$pkg/SHA256SUMS" ] && (cd "$pkg" && shasum -a 256 -c SHA256SUMS --quiet >/dev/null 2>&1) \
     || die "package $pkg: missing or failing SHA256SUMS"
   [ -f "$pkg/code/code.tar.gz" ] && [ -s "$pkg/code/code.sha256" ] || die "package $pkg has no code copy"
+  # The code is extracted without its first component (the volume root's `./` entry, below), so every member must be
+  # under ./ or it would land in the wrong place.
+  [ "$(tar -tzf "$pkg/code/code.tar.gz" | awk '!/^\.\// {n++} END {print n + 0}')" = 0 ] \
+    || die "package $pkg: code.tar.gz has members outside ./"
   echo "ok    package $(basename "$pkg"): checksums, 950003-$T's, $(grep -c . "$pkg/code/code.sha256") code files"
 }
 # Not a full allowlist (the account that loads it can't write outside its own database: Set A drill 5), but a dump
@@ -144,11 +149,12 @@ check_files() {  # <offsite-copy dest>: sets FILES_BYTES
   (cd "$f" && shasum -a 256 -c SHA256SUMS.txt --quiet >/dev/null 2>&1) || die "$f: a part doesn't match SHA256SUMS.txt"
   parts=$(find "$f" -maxdepth 1 -name 'part-*.tar' | wc -l | tr -d ' '); sums=$(grep -c . "$f/SHA256SUMS.txt")
   [ "$parts" = "$sums" ] && [ "$parts" -gt 0 ] || die "$f: $parts parts, $sums sums"
-  awk '{p = substr($0, 67)} p ~ /^secret\// {s = 1} p ~ /^lang\// {l = 1} p ~ /^filedir\// {d = 1} END {exit !(s && l && d)}' \
-    "$f/manifest.sha256" || die "$f lacks filedir/, secret/ or lang/ (all three come from the copy, S12)"
+  awk '{p = substr($0, 67)} p ~ /^secret\// {s = 1} p ~ /^filedir\// {d = 1} END {exit !(s && d)}' \
+    "$f/manifest.sha256" || die "$f lacks filedir/ or secret/ (both come from the copy, S12)"
+  langs=$(awk '{p = substr($0, 67)} p ~ /^lang\// {n++} END {print n + 0}' "$f/manifest.sha256")
   FILES_BYTES=0
   for p in "$f"/part-*.tar; do FILES_BYTES=$((FILES_BYTES + $(wc -c < "$p"))); done
-  echo "ok    files $(basename "$f"): $parts parts verified, $(grep -c . "$f/manifest.sha256") files, $((FILES_BYTES / 1048576)) MiB"
+  echo "ok    files $(basename "$f"): $parts parts verified, $(grep -c . "$f/manifest.sha256") files ($langs in lang/), $((FILES_BYTES / 1048576)) MiB"
 }
 
 # --- cluster: read-only ----------------------------------------------------------------------------------------------
@@ -399,9 +405,12 @@ SQL
 lx() { oc exec -i -n "$NS" "$LOADER" -c loader -- "$@"; }
 # shellcheck disable=SC2016  # in the pod
 TREE='cd "$1" && find . -path ./.snapshot -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum'
-# Extraction as the namespace's own (non-root) user: --no-overwrite-dir leaves the volume's root as it is (test's code
-# tar starts with `.`, and changing a root it doesn't own would fail the extraction).
+# Extraction runs as the namespace's own (non-root) user, which doesn't own the volumes' roots. The code tar starts with
+# `./` (mode 777), and GNU tar changes an existing directory's mode even with --no-overwrite-dir, so on 2026-12-01 test's
+# code failed with "Cannot change mode". The code is therefore extracted without that first component (CODE_XTAR; every
+# member is under ./, checked with the package). The copy's parts name only paths below the root.
 XTAR=(tar --no-overwrite-dir)
+CODE_XTAR=("${XTAR[@]}" --strip-components=1)
 phase_files() {  # <render file>
   local r=$1 want got p
   log "4. files: the package's code into $LT_CODE_PVC, the copy into $LT_DATA_PVC, through $LOADER"
@@ -414,7 +423,7 @@ phase_files() {  # <render file>
   if [ "$(lx sh -c "$TREE" sh /fx/code | shasum -a 256 | cut -d' ' -f1)" = "$want" ]; then
     echo "   $LT_CODE_PVC already holds the package's code"
   else
-    lx "${XTAR[@]}" -xzf - -C /fx/code < "$PKG/code/code.tar.gz" || die "extracting the code failed"
+    lx "${CODE_XTAR[@]}" -xzf - -C /fx/code < "$PKG/code/code.tar.gz" || die "extracting the code failed"
     got=$(lx sh -c "$TREE" sh /fx/code | shasum -a 256 | cut -d' ' -f1)
     [ "$got" = "$want" ] || die "$LT_CODE_PVC doesn't equal the package's code list, even extracted again: it holds other files; delete the fixture first"
   fi

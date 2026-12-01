@@ -15,6 +15,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d "${RG_TEST_DIR:-${TMPDIR:-/tmp}}/fx-test.XXXXXX")
 C="fx-db-$$"; V="fx-vol-$$"; REG="fx-reg-$$"; NET="fx-net-$$"
 IMG=docker.io/library/mariadb:10.6.20; REGISTRY_IMAGE=docker.io/library/registry:2.8.3; SKOPEO=quay.io/skopeo/stable:v1.16.1
+# The volumes' stand-in runs the fixture php image's base (Debian trixie, GNU tar 1.35): tar 1.30 (the MariaDB image's)
+# extracts onto a root it doesn't own without complaint, 1.35 refuses, as dev showed on 2026-12-01.
+VOL_IMAGE=docker.io/library/debian:trixie-slim
 cleanup() {
   podman rm -f "$C" "$V" "$REG" >/dev/null 2>&1 || true; podman network rm "$NET" >/dev/null 2>&1 || true
   chmod -R u+w "$W" 2>/dev/null || true; rm -rf "$W"
@@ -297,15 +300,19 @@ holds "only config.php differs from the package's list" test "$(diff "$W/pkg/cod
 holds "...and config.php's hash is the rendered ConfigMap's" grep -q "^$(jq -j '.objects[] | select(.metadata.name == "fx-test-moodle-config") | .data["config.php"]' "$R" | shasum -a 256 | cut -d' ' -f1)  ./config.php$" "$W/codelist"
 
 # --- legacy dev, its database and the fixture's inputs --------------------------------------------------------------------
-echo "== setup: MariaDB 10.6.20 ($C), the volumes' stand-in ($V), registry:2 ($REG), fake oc"
+echo "== setup: MariaDB 10.6.20 ($C), the volumes' stand-in ($V, Debian trixie), registry:2 ($REG), fake oc"
 openssl rand -hex 16 > "$RP_LOCAL_PASS_FILE"
 printf 'MARIADB_ROOT_PASSWORD=%s\n' "$(cat "$RP_LOCAL_PASS_FILE")" > "$W/db.env"
 podman network create "$NET" >/dev/null
 podman run -d --name "$C" --platform linux/arm64 --env-file "$W/db.env" "$IMG" >/dev/null
-podman run -d --name "$V" --platform linux/arm64 --entrypoint sleep "$IMG" infinity >/dev/null
+podman run -d --name "$V" --platform linux/arm64 --entrypoint sleep "$VOL_IMAGE" infinity >/dev/null
 podman run -d --name "$REG" --network "$NET" "$REGISTRY_IMAGE" >/dev/null
-in_vol mkdir -p /fx/code /fx/data
+in_vol mkdir -p /fx/code /fx/data; in_vol chmod 0777 /fx/code /fx/data
 echo "$V" > "$FAKE_OC/exec-fx-test-loader"
+# As on OpenShift: the loader runs as an unprivileged uid that doesn't own the volumes' roots (2026-12-01: extracting
+# test's code as that user failed on the archive's `./` entry; root here never did). 1001 stands for the namespace's
+# arbitrary uid, which rootless Podman can't map.
+echo 1001 > "$FAKE_OC/exec-user-fx-test-loader"
 echo "$V:/fx/code" > "$FAKE_OC/pvc-dir-fx-test-app-data"; echo "$V:/fx/data" > "$FAKE_OC/pvc-dir-fx-test-data"
 . "$HERE/rp-mariadb-target.sh"
 for _ in $(seq 1 90); do admin_sql -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
@@ -335,7 +342,7 @@ dump --databases srcfx | gzip > "$W/dump-databases.sql.gz"
 dump srcq | gzip > "$W/dump-qualified.sql.gz"   # its trigger names srcq and legacy's moodle: the account must refuse it
 gzip -dc "$W/dump.sql.gz" | sed '$d' | sed '$d' | gzip > "$W/dump-short.sql.gz"
 holds "the dump carries a DEFINER=root trigger (as prod's does)" sh -c "gzip -dc '$W/dump.sql.gz' | grep -q 'DEFINER=\`root\`@\`localhost\`.*TRIGGER'"
-make_files() {  # <dest> [skip-lang]: an offsite-copy.sh-shaped copy (parts, manifest, sums)
+make_files() {  # <dest> [skip-lang|skip-secret]: an offsite-copy.sh-shaped copy (parts, manifest, sums)
   local d=$1 s h c; s=$(mktemp -d "$W/src.XXXXXX"); mkdir -p "$d" "$s/secret/key" "$s/lang/en_local"
   for c in "a file" "another file"; do
     h=$(printf '%s' "$c" | shasum -a 1 | cut -d' ' -f1); mkdir -p "$s/filedir/${h:0:2}/${h:2:2}"; printf '%s' "$c" > "$s/filedir/${h:0:2}/${h:2:2}/$h"
@@ -343,13 +350,14 @@ make_files() {  # <dest> [skip-lang]: an offsite-copy.sh-shaped copy (parts, man
   echo key > "$s/secret/key/sodium.key"; chmod 400 "$s/secret/key/sodium.key"
   echo '<?php $string["x"] = "y";' > "$s/lang/en_local/moodle.php"
   [ "${2:-}" = skip-lang ] && rm -rf "$s/lang"
+  [ "${2:-}" = skip-secret ] && rm -rf "$s/secret"
   (cd "$s" && COPYFILE_DISABLE=1 tar -cf "$d/part-01.tar" filedir)
-  if [ -d "$s/lang" ]; then (cd "$s" && COPYFILE_DISABLE=1 tar -cf "$d/part-02.tar" secret lang)
-  else (cd "$s" && COPYFILE_DISABLE=1 tar -cf "$d/part-02.tar" secret); fi
+  local more=(); for c in secret lang; do if [ -d "$s/$c" ]; then more+=("$c"); fi; done
+  (cd "$s" && COPYFILE_DISABLE=1 tar -cf "$d/part-02.tar" ${more[@]+"${more[@]}"})
   (cd "$s" && find . -type f -exec shasum -a 256 {} + | sed -E 's#^([0-9a-f]{64})  (\./)?#\1  #' | LC_ALL=C sort) > "$d/manifest.sha256"
   (cd "$d" && shasum -a 256 part-*.tar > SHA256SUMS.txt)
 }
-make_files "$W/files"; make_files "$W/files-nolang" skip-lang
+make_files "$W/files"; make_files "$W/files-nolang" skip-lang; make_files "$W/files-nosecret" skip-secret
 cp -R "$W/files" "$W/files-bad"; printf 'x' >> "$W/files-bad/part-02.tar"
 
 GAL='{"app.kubernetes.io/instance": "mariadb-galera", "app.kubernetes.io/name": "mariadb-galera"}'
@@ -414,7 +422,8 @@ reset_ns
 expect fail "C8 refuses a dump that names its database (USE, CREATE DATABASE)" "$FX" check test "$W/pkg" "$W/dump-databases.sql.gz" "$W/files"; says "reach outside its own database"
 expect fail "C9 refuses a dump without its footer" "$FX" check test "$W/pkg" "$W/dump-short.sql.gz" "$W/files"; says "footer"
 expect fail "C10 refuses files whose part changed" "$FX" check test "$W/pkg" "$W/dump.sql.gz" "$W/files-bad"; says "doesn't match SHA256SUMS.txt"
-expect fail "C11 refuses files without lang/" "$FX" check test "$W/pkg" "$W/dump.sql.gz" "$W/files-nolang"; says "lacks filedir/, secret/ or lang/"
+expect fail "C11 refuses files without secret/" "$FX" check test "$W/pkg" "$W/dump.sql.gz" "$W/files-nosecret"; says "lacks filedir/ or secret/"
+expect pass "C11b accepts files without lang/ (test's and prod's lang/ are empty)" "$FX" check test "$W/pkg" "$W/dump.sql.gz" "$W/files-nolang"; says "(0 in lang/)"
 mkdir -p "$W/targets"; cp "$HERE"/targets/*.env "$W/targets/"; sed -i '' 's/^LT_DB=.*/LT_DB=moodle/' "$W/targets/fixture-test.env"
 expect fail "C12 refuses a bundle that disagrees with the builder" env LT_TARGETS_DIR="$W/targets" "${CHECK[@]}"; says "this builder makes moodle_fx_test"
 expect fail "C13 refuses a TARGET other than legacy dev's Galera" env TARGET=galera:950003-test/mariadb-galera-0 "${CHECK[@]}"; says "TARGET must be galera:950003-dev"

@@ -13,7 +13,8 @@
 # For fixture.sh (test-fixture.sh): `create` refuses an existing object; `scale` makes or removes a Deployment's pods
 # (Running, imageID = the template's image); `delete` removes objects by name or label, a Deployment's pods with it, and
 # empties a PVC's stand-in directory ($FAKE_OC/pvc-dir-<pvc>: "<container>:<dir>"); `exec` in a pod listed in
-# $FAKE_OC/exec-<pod> runs in that podman container; a fixture php pod's code listing comes from its code PVC's
+# $FAKE_OC/exec-<pod> runs in that podman container (as the uid in $FAKE_OC/exec-user-<pod>, if there is one); a fixture
+# php pod's code listing comes from its code PVC's
 # stand-in directory with its ConfigMap subPath mounts laid over it; `logs` reports a completed cron run when
 # $FAKE_OC/cron-ok exists; `wait` succeeds for an existing pod; `registry info` prints $FAKE_OC/registry.
 set -euo pipefail
@@ -108,7 +109,10 @@ case "$verb" in
     target=""
     while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in -n|-c) shift 2 ;; -i) shift ;; *) target=$1; shift ;; esac; done
     shift
-    if [ -f "$D/exec-$target" ]; then exec podman exec -i "$(cat "$D/exec-$target")" "$@"; fi
+    if [ -f "$D/exec-$target" ]; then   # $D/exec-user-<pod>: the uid the pod's commands run as (default the image's)
+      u=(); if [ -f "$D/exec-user-$target" ]; then u=(--user "$(cat "$D/exec-user-$target")"); fi
+      exec podman exec -i ${u[@]+"${u[@]}"} "$(cat "$D/exec-$target")" "$@"
+    fi
     pod=$target; dep=""
     if [ "${target#deploy/}" != "$target" ]; then   # deploy/<name>: one of its pods
       dep=${target#deploy/}
