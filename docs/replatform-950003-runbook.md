@@ -771,6 +771,28 @@ for test above all.
 | **V1508 (minor)** The daily scan builds from moving branches, so it doesn't certify the exact images a window deploys | <ul><li>`build-exact` scans what it pushed, by digest from the registry, and the environment's pinned Valkey.</li><li>It saves the counts with the digests and commit, and fails on a fixable CRITICAL after saving the digests.</li><li>The window's checklist names the build, the deploy and their commits.</li></ul> | yamllint, shellcheck of the step; its first real run is the next `build-exact` | `build-exact.yml`; §8.2, §9 |
 | S16's check flagged dev's own default image-pull group as an outsider: its name contains the namespace, so it never matched test's | The namespace's own service-account group counts as its automation | Read-only: test → dev clear; prod → dev one user, for the owner before prod's Pass C | `access-diff.sh` |
 
+
+**Also in v1.6: the Pass C fixture builder (2026-12-01).** `fixture.sh` builds, checks and deletes a target's isolated
+legacy fixture (§8.3, §9). It renders the fixture from the target's recovery package through one reviewed
+transform, `fixture.jq`, and `restart-proof.sh` now proves a fixture against that same render. **Locally, 181 checks**
+(`test-fixture.sh`):
+- the render of a package shaped like test's, and 16 refusals;
+- a read-only check and 15 refusals;
+- a full build on a stand-in database and registry;
+- a dump whose trigger names other databases, refused by the fixture's own account;
+- a second build that changes nothing;
+- an interrupted code load extracted again, and a volume holding foreign files refused;
+- the restart proof catching drift;
+- the deletion and its refusals;
+- legacy dev's objects, data and grants unchanged throughout.
+
+**Read-only against dev,** with test's real package (2026-12-01):
+- the selectors, the egress policies, Galera (5 nodes Synced) and every quota pass;
+- free space fails on nodes 0, 1 and 3 for a 400 MiB dump (§9 "Isolated legacy fixture").
+
+The run also found a fault in the restart proof that predates the fixture: a template difference ended the script
+before it printed what differed.
+
 ## 1. Summary
 
 | | |
@@ -1897,6 +1919,41 @@ which happens as its own approved step.
     (§14.4).
   - `legacy-unchanged.sh <ns> <legacy capture>` (read-only) proves that legacy itself is still exactly as captured: every
     restore scope matches, php is on `moodle`, and nothing names `moodle_bailout`.
+- **Pass C fixture (`fixture.sh`, `fixture.jq`; §9).** It builds a target's legacy fixture in 950003-dev from the
+  target's recovery package, dump and verified file copy, with the bundle's names. A bundle that disagrees is refused.
+  - **`render`** (local) is `fixture.jq`'s transform of the package. It knows test's three Deployments and every
+    ConfigMap they mount, and refuses anything else: another Secret, volume kind or claim, `envFrom`, an image not pinned
+    by digest, an unknown session handler, nginx backend or `cron.sh`. The recorded differences are listed in
+    `fixture.jq`'s header. Rendered from test's real package: 22 objects.
+  - **`check`** (read-only):
+    - the package's checksums and source;
+    - the dump's footer, nothing outside its own database, and its tables;
+    - the file copy's parts, manifest, `secret/` and `lang/`;
+    - no live selector over a fixture pod, and none of the fixture's over a live pod;
+    - no other egress policy selecting fixture pods;
+    - Galera's Service, nodes and free space on every node;
+    - the quotas;
+    - what of the fixture already exists, and any open return into it.
+
+    `FX_DUMP_BYTES=<n> check <target> <package> - -` checks the cluster alone, before the dump exists.
+  - **`build --apply`**, in five resumable phases:
+    1. the images, pushed by digest and read back;
+    2. the objects, each carrying its render's hash;
+    3. the database, created with its own account. The dump is checked by SHA-256 inside the Galera pod, then loaded
+       *as that account*, so nothing outside `moodle_fx_<target>` can be written. Definers are dropped, and the tables
+       are compared on every node;
+    4. the files, through a loader pod; each volume must equal its list, file for file. An interrupted load is
+       extracted again; foreign files stop it;
+    5. the start, with `which-db.php`, the cron probe and `restart-proof.sh`'s checks.
+
+    It refuses any state it didn't make.
+  - **`delete --apply`** (S16):
+    - refuses while a return into the fixture is open, or if anything labelled as the fixture is named otherwise;
+    - drops only databases tagged as the fixture's or a return's;
+    - then proves nothing is left, by label, by name prefix and on every node.
+  - `restart-proof.sh` with `LEGACY_TARGET=fixture-<target>` compares the fixture with the same render of the same
+    package, and its code with the package's list, except the files the fixture mounts over it. Legacy's own proof is
+    unchanged.
 - **Legacy fence for an abandoned return, in two tiers (V504, V601, H3).** `maintenance.php` loads Moodle's configuration
   and connects to the database before it reads `--enable`, so it can't be the fence when legacy PHP or Galera has failed.
   - `legacy-fence-infra.sh` (**required; OpenShift API only**): points every Route in the `prereturn` capture that
@@ -2093,6 +2150,25 @@ created with `--internal`, so it has no route to the internet.
     - an egress NetworkPolicy that selects only the fixture's pods and allows DNS and legacy dev's Galera pods on port
       3306, nothing else. Before loading, confirm no other policy grants those pods egress;
     - storage: see the budget below; one fixture at a time, removed after its pass.
+    - **Built with `fixture.sh`** (§8.3):
+      - `check`, then `build --apply` as the approved dev change, then `restart-proof.sh --apply` as its own approval;
+      - deleted with `fixture.sh delete --apply`.
+
+      It needs the target's **dump and verified file copy first**: Set B's read-only extraction from the target (the
+      dump and `offsite-copy.sh`) comes before the fixture, not after.
+    - **Galera free space (read-only, 2026-12-01).** Free on dev's nodes: 0, 1 and 3 about 1.79 GiB each; 2 and 4
+      about 4.3 GiB each.
+      - Nodes 0, 1 and 3 still hold 1 GiB binlogs from 13 to 27 November, past the 1-day expiry, because those nodes
+        haven't restarted since. Test's and prod's nodes are healthy: two recent binlogs each, 4.5 to 6.9 GiB free.
+      - `check` wants twice the dump (its data and its binlog) plus 1 GiB on every node. Test's `moodle` is 237 MB on
+        disk, so its dump should pass narrowly.
+      - **Owner's option before the build:** `PURGE BINARY LOGS BEFORE NOW() - INTERVAL 1 DAY` on nodes 0, 1 and 3
+        frees about 2.5 to 3 GiB each. Dev's Galera doesn't use binlogs for replication or backups.
+    - **Before prod's fixture:**
+      - Prod's dump carries `trg_log_completion_criteria_delete`. With binary logging on, an account without SUPER
+        can't create a trigger (error 1419), so loading as the fixture's account stops there.
+      - The fixture must create that trigger separately, as the administrator, with the fixture's account as its
+        definer. This is to be built and tested before prod's Pass C; test's dump has no trigger.
 - **Rehearsal states: storage and compute (V1007, V1205).** Dev has **34.66 GiB** of storage free since 2026-11-26 (two
   unmounted PVCs deleted with approval), and a long-running compute quota of 4 cores and 32 GiB of requests, of which
   legacy dev holds 1,380m and 3,688 MiB. PVCs can't shrink, so between passes the release is uninstalled **and its
@@ -2106,7 +2182,7 @@ created with `--internal`, so it has no route to the internet.
   | Pass B (`dev-pass-b`) | 1 of each | 17 GiB | about 951m / 3,072 MiB (2,331m / 6,760 MiB) | the dress rehearsals |
   | Pass B-HA (`dev-pass-b-ha`) | php 3, web 3, Postgres 3 | 23 GiB | about 2,250m / 6,900 MiB (about 3,630m / 10,600 MiB) | failover, evictions, load |
   | Pass B-HA with a paired restore | plus the restore's Postgres 3, files 4, repository 1 | 31 GiB | plus the restore's pods | a restore after a failover |
-  | Pass C (`dev-pass-c`) | 1 of each | 23 GiB; 27 with the fixture's 4 GiB moodledata | about 951m / 3,072 MiB | production-scale acceptance |
+  | Pass C (`dev-pass-c`) | 1 of each | 23 GiB; 29.1 with the fixture's volumes (code 2, moodledata 4, shared 0.1; `fixture.sh check` counts them) | about 951m / 3,072 MiB, plus the fixture's 175m / 576 MiB | production-scale acceptance |
   | Pass C paired restore, fixture removed | plus Postgres 4, files 5, repository 1 | 33 GiB | plus the restore's pods | the S12 restore at scale |
   | *Pass C at three instances, with the fixture* | | *35 GiB: doesn't fit* | | *not planned* |
 
@@ -2461,7 +2537,9 @@ created with `--internal`, so it has no route to the internet.
 - **Pass C: production-scale acceptance, once per target: test first, then prod (J3).**
   - **S16 gate first, before any of the target's data is loaded:** `access-diff.sh <target> 950003-dev` is clear, or
     each name it reports is confirmed or paused.
-  - Build the target's isolated legacy fixture (above) and prove the site works from its recovery package alone (S8).
+  - Build the target's isolated legacy fixture (above, `fixture.sh`) and prove the site works from its recovery package
+    alone (S8): `build --apply` ends with the restart proof's checks, and `restart-proof.sh --apply` replaces one pod of
+    each.
   - Load the target's database (through the local pipeline, with that target's conversion runtime) and its full referenced
     file set (prod about 3 GiB, test about 1.7 GiB) into the new dev stack running the **target's image**, with
     `outbound=off` and `externalEgress=off`.
