@@ -883,6 +883,55 @@ approved by the owner).**
   - the temporary Route admits only the reviewer addresses, and serves `X-PSA-Stack: psa-moodle`;
   - legacy dev is unchanged and the fixture still runs.
 
+**Set B step 4: acceptance on the copy (2026-12-02, 02:09Z to 02:43Z; the owner in the browser).**
+- **Sign-in:**
+  - the owner used the copy's local `admin` (id 2), the only site admin under the guard (`REVIEWER_ADMINS=2`);
+  - they set its password on the copy only, not its email;
+  - SSO can't be checked on a copy, because it is registered only for test's hostnames.
+- **Reviewer-only access (S15, G2):**
+  - a real test site admin, the owner's own manual-login account, reached only the maintenance page from an allowed
+    address: one `user_loggedin` and nothing after it;
+  - a phone on cellular couldn't connect;
+  - `reviewer-write-check.sql` since the Route opened found 90 writes: 89 by the reviewer, and 1 by "not logged in",
+    which was the planned search reindex from the command line.
+- **Outbound and headers (V503):** `/local/githubsync/` pages return 404, and responses carry `X-PSA-Stack:
+  psa-moodle` and no software versions.
+- **Courses, checked by the owner, all good:**
+  - course pages, images and files;
+  - H5P of both kinds (course 49 has 34 `mod_hvp` activities; course 73 has 25 core H5P);
+  - a lesson, a book and a quiz preview;
+  - the gradebook, search, and the reports including All backups;
+  - the unoconv and Ghostscript tests.
+- **Schema:** `check_database_schema` on the copy says "Database structure is ok". The MariaDB-side
+  `local_psaelmsync_logs` items go away with the conversion.
+- **Timings against live test** (both sites nearly idle):
+  - **Login page:** 5 anonymous loads each, medians 156 ms against 179 ms.
+  - **Course 49 as a site admin:** one load each in Firefox, cache disabled:
+    - the page itself 0.74 s against 1.76 s, plus 0.10 s for a new connection on test;
+    - DOMContentLoaded 0.84 s against 2.09 s;
+    - load 1.40 s against 2.54 s.
+  - **Reading the numbers:** legacy streams a page while it builds it, so its "Waiting" is small (37 ms) and its build
+    time shows under "Receiving". The new stack sends the page once it is built, so compare the totals.
+  - **Compression:** the page is 1.09 MB of uncompressed HTML on both stacks (§12, last item).
+- **Largest `.mbz` (V1303):**
+  - test's largest, 62.9 MiB, is in other users' private backup areas, so the owner's own 62.7 MiB backup was used. It
+    was added on the copy to `admin`'s private backup area as a file record with the same stored content;
+  - it was restored through the web as a new course (76 activities, 740 files) and finished OK, in under 30 s from
+    "Perform restore" (61 s with the wizard);
+  - the php container's high-water mark was 543 MiB, including page cache (224 MiB before), against its 3 GiB limit
+    and PHP's 2048M. There was no OOM, no restart and no PHP error;
+  - test has async backups off, so a restore runs in the page request. The copy's Route and nginx allow 900 s, and
+    legacy test's Route allows 180 s.
+- **An accidental backup on live test:**
+  - the owner, believing they were on the copy, started a backup of course 52 on test, then went back in the browser;
+  - its record stopped at "executing" and no file was written. A backup only reads the course, and Moodle's cleanup
+    removes what is left;
+  - the copy shows "In maintenance mode" at the top, and test doesn't.
+- **Soak:**
+  - the nightly moodledata backup was unsuspended by hand, with the owner's approval, so the nights are 2 and 3 December
+    at 02:30 Pacific;
+  - no profile combines outbound off with the nightly backup, so any deploy to dev before then suspends it again.
+
 **Dev's binlogs:** the purge and the corrected expiry are in §9 "Isolated legacy fixture". The S16 gate, run again
 before the build, is clear for test → dev.
 
@@ -2816,6 +2865,16 @@ PHP or Galera down, and backup-pause or cache faults.
 9. **Before deleting `ops/replatform/` (V806),** restore a recovery set in dev using only `scripts/ops/` and the released
    images. The backup and restore tooling stays.
 10. Update `README.md`, `CLAUDE.md` and this runbook.
+
+**Last of all, once prod's cutover has succeeded and a week has passed (owner, 2026-12-02): compress Moodle's pages in
+nginx.**
+- **Finding:** Pass C for test found that pages are sent uncompressed on both stacks:
+  - course 49's page is 1.09 MB of HTML;
+  - the login page shrinks from 31 KB to 9 KB with gzip.
+- **Why:** Moodle compresses only its own CSS, JavaScript and SVG and leaves pages to the web server, but
+  `config/nginx/` has no `gzip` settings.
+- **Before turning it on:** check the BREACH exposure, because pages carry the session key and some show user input.
+- **Rollout:** a web-image change, built, scanned and deployed like any patch, dev and test before prod.
 
 ## 13. The cutover window (used in dev Pass B, test and prod)
 
