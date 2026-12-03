@@ -61,7 +61,11 @@ fi
 for p in "$@"; do [ -e "$p" ] || { echo "missing in the pod: $p" >&2; exit 3; }; done
 '
 # shellcheck disable=SC2016
-MANIFEST="$SELECT"'m=$(find "$@" -type f -exec sha256sum {} +) || exit 4
+MANIFEST="$SELECT"'if command -v find >/dev/null 2>&1; then
+  m=$(find "$@" -type f -exec sha256sum {} +) || exit 4
+else   # no find (Crunchy'"'"'s pgBackRest containers): list with tar, hash each regular file (not links or directories)
+  m=$(tar -c -f - "$@" | tar -t -f - | while IFS= read -r f; do [ -f "$f" ] && [ ! -L "$f" ] || continue; sha256sum "$f" || exit 4; done) || exit 4
+fi
 [ -n "$m" ] || { echo "the chunk selects no files" >&2; exit 3; }
 printf "%s\n" "$m"
 printf "END %s %s\n" "$(printf "%s\n" "$m" | wc -l | tr -d " ")" "$(printf "%s\n" "$m" | sha256sum | cut -d" " -f1)"
@@ -80,6 +84,10 @@ manifest_ok() {  # <file>: the trailer is intact and matches the lines before it
     && [ "$(shasum -a 256 < "$1.body" | cut -d' ' -f1)" = "${BASH_REMATCH[2]}" ] || return 1
   norm < "$1.body" > "$1"; rm -f "$1.body"
 }
+# A source can hold read-only directories (a published backup set is made read-only): extracted as they are, a later part
+# can't add to them and rm can't remove them. Make the local copy owner-writable after each extraction.
+untar() { tar -C "$1" -xf "$2" && chmod -R u+w "$1"; }
+clear_dir() { [ ! -e "$1" ] || { chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"; }; }
 copy_matches() {  # <dir> <manifest>: the files under <dir> are exactly the manifest's, each with its SHA-256
   [ "$(cd "$1" && find . -type f -exec shasum -a 256 {} + | norm)" = "$(cat "$2")" ]
 }
@@ -98,13 +106,13 @@ for chunk in "$@"; do
   [ "$ok" = 1 ] || { echo "chunk $n: no source manifest (a path is missing or unreadable in the pod, or the read failed); details in $FAIL" >&2; exit 1; }
   ok=0
   for try in 1 2 3; do
-    rm -rf "$DEST/try"; mkdir "$DEST/try"
-    if remote "$STREAM" "$chunk" > "$part" 2>>"$FAIL" && tar -C "$DEST/try" -xf "$part" 2>>"$FAIL" && copy_matches "$DEST/try" "$man"; then
+    clear_dir "$DEST/try"; mkdir "$DEST/try"
+    if remote "$STREAM" "$chunk" > "$part" 2>>"$FAIL" && untar "$DEST/try" "$part" 2>>"$FAIL" && copy_matches "$DEST/try" "$man"; then
       ok=1; break
     fi
     echo "chunk $n: try $try didn't arrive intact (stream, tar or manifest mismatch); retrying" >&2
   done
-  rm -rf "$DEST/try"
+  clear_dir "$DEST/try"
   [ "$ok" = 1 ] || { echo "chunk $n failed 3 times; details in $FAIL" >&2; exit 1; }
 done
 (cd "$DEST" && shasum -a 256 part-*.tar > SHA256SUMS.txt)
@@ -112,7 +120,7 @@ LC_ALL=C sort -u "$DEST"/manifest-*.sha256 > "$DEST/manifest.sha256"; rm -f "$DE
 
 # The whole set: extracted, equal to the source manifest, every REQUIRED artifact present, filedir names = SHA-1.
 mkdir "$DEST/verify"
-for p in "$DEST"/part-*.tar; do tar -C "$DEST/verify" -xf "$p"; done
+for p in "$DEST"/part-*.tar; do untar "$DEST/verify" "$p"; done
 want=$(grep -c . "$DEST/manifest.sha256" || true)
 have=$(find "$DEST/verify" -type f | wc -l | tr -d ' ')
 fail=0
