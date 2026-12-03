@@ -51,6 +51,11 @@ SETS="$DEST/sets"
 # `grep -vxF -f` (which then matches everything) and awk's two-file idiom (which breaks on an empty first file).
 minus() { awk -v ex="$2" 'BEGIN { while ((getline l < ex) > 0) x[l] = 1 } !($1 in x)' "$1"; }
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "$RUN_ID" "$*"; }
+# The backup volume's size, by statfs on $DEST itself: total blocks, free blocks, blocks available, block size. Not `df`:
+# busybox df finds a path's mount by device number, and in this pod the backup and moodledata NFS volumes can share one
+# (950003-test, 2026-12-03: the same st_dev, moodledata mounted first), so `df /backup` reported moodledata's 3 GiB and
+# the run stopped for lack of space on a 5 GiB volume that was empty. Dev passed only because its moodledata was bigger.
+space() { stat -f -c '%b %f %a %S' "$DEST"; }
 alert() { log "ALERT: $1"; command -v alert.sh >/dev/null && [ -n "${ALERT_TO:-}" ] && alert.sh "psa-moodle moodledata backup: $1" "${2:-$1}" || true; }
 die() { ALERTED=1; alert "$1" "${2:-}"; exit 1; }
 # V1011: an exit that no die() reported (a shell error under set -e, a timeout, a killed command) still alerts.
@@ -124,7 +129,7 @@ else
   delta=$(awk -F'\t' '{s+=$2} END{print s+0}' "$DEST/incoming/.sizes-$RUN_ID")
 fi
 rm -f "$DEST/incoming/.sizes-$RUN_ID"
-need() { df -Pk "$DEST" | awk -v d="$delta" 'NR==2 {total=$2*1024; free=$4*1024; exit !(free >= d + total/10)}'; }
+need() { space | awk -v d="$delta" '{total = $1 * $4; free = $3 * $4; exit !(free >= d + total / 10)}'; }
 while ! need; do
   n=$(ls -1 "$SETS" | wc -l)
   [ "$n" -gt "$FLOOR" ] || die "not enough space for tonight's delta ($delta bytes) even at the floor of $FLOOR sets; grow the backup PVC"
@@ -294,7 +299,7 @@ done
 while [ "$(ls -1 "$SETS" | wc -l)" -gt "$RETAIN" ]; do
   oldest=$(ls -1 "$SETS" | sort | head -1); chmod -R u+w "$SETS/$oldest"; rm -rf "${SETS:?}/$oldest"; log "rotated out $oldest"
 done
-used=$(df -Pk "$DEST" | awk 'NR==2 {printf "%d", $3*100/$2}')
+used=$(space | awk '{printf "%d", ($1 - $2) * 100 / $1}')
 [ "$used" -lt "$ALERT_PCT" ] || alert "backup volume ${used}% full (alert at ${ALERT_PCT}%)"
 [ "$(ls -1 "$SETS" | wc -l)" -ge "$RETAIN" ] || log "retention: $(ls -1 "$SETS" | wc -l) of $RETAIN sets so far"
 log "done: $SET_ID, ${used}% of the volume used"
