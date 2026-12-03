@@ -152,7 +152,8 @@ the GitHub environment: allowed addresses, alert recipients and reviewer account
 - The rehearsal records:
   - [Pass B window 1](docs/passb-window-1.md);
   - [Pass B run 2](docs/passb-run-2.md);
-  - [the week's plan](docs/plan-week-2026-11-30.md).
+  - [the week's plan](docs/plan-week-2026-11-30.md);
+  - [test's window, 3 December 2026](docs/test-window-2026-12-03.md), when 950003-test moved to psa-moodle.
 
 **Capacity:**
 - [Prod's temporary quota request](docs/quota-request-950003-prod-temporary.md)

@@ -1,6 +1,11 @@
 # Runbook: replatform 950003 from moodle-nginx to psa-moodle
 
-> **Status: DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
+> **Status: test's window ran and committed on 2026-12-03.** 950003-test serves psa-moodle from 22:35Z; legacy test is
+> frozen and running for the bail-out window, which closes after Tuesday 8 December (§10;
+> [test-window-2026-12-03.md](test-window-2026-12-03.md)). Prod's E7 moved into prod's own window (§16). Next: the
+> nightly checks through test's bail-out window, then prod's prerequisites (§11.1).
+>
+> **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
 > tested locally, and the cluster parts are checked read-only in dev. **Set A's drills all passed** in 950003-dev
 > (2026-11-30 to 12-01; §9 evidence matrix). Next: Pass C for test. Earlier:
@@ -17,7 +22,8 @@
 > cluster change so far was owner-approved, and all of it is in **950003-dev**: legacy's missing `redis-proxy` Service
 > restored and the recovery-package restart proof (§8.3); two unmounted 2021 PVCs deleted; the `psa-moodle-deployer`
 > account; and the Pass A release, installed on the fifth attempt: two earlier attempts stopped before touching the
-> cluster, and two partial installs were undone, with legacy dev matching its capture each time (§9). **No step of this runbook has changed test or prod.**
+> cluster, and two partial installs were undone, with legacy dev matching its capture each time (§9). Until test's window
+> on 2026-12-03, no step of this runbook's cutover had changed test or prod; prod is still unchanged by it.
 > v0.2 answered the first review ([replatform-950003-review.md](replatform-950003-review.md), R1–R12, §0).
 > v0.3 added facts from the 2026-11-18 prod mojibake window (§0.1).
 > v0.4 answered the second review ([replatform-950003-rollback-review.md](replatform-950003-rollback-review.md),
@@ -1078,6 +1084,54 @@ its normal state before the 02:30 soak run.
 **Dev's binlogs:** the purge and the corrected expiry are in §9 "Isolated legacy fixture". The S16 gate, run again
 before the build, is clear for test → dev.
 
+**Set B, soak night 2 (2026-12-03, 09:30Z): passed, so both soak nights (K1) passed.**
+- The set published, linked to night 1's.
+- No new files, so the capture took 0 s and the pause 9 s.
+- The restore point and the database gate passed, with 2 of 7 sets kept and the volume at 35%.
+- The integrity check, the differential and the hourly incrementals were all OK.
+- No pod restarted: not the copy's, not the fixture's, and not legacy dev's.
+
+**Set B step 6 (2026-12-03): passed.**
+- **The fixture deleted** (`fixture.sh delete`), with legacy dev unchanged before and after.
+  - *Lesson, again:* a Job that mounts another volume must be deleted before that volume, because `fixture.sh delete`
+    doesn't know about unlabelled consumers.
+- **The S12 combined restore at scale** (`restore-paired.sh`), from a named recovery set onto empty storage, in 4 min 17 s:
+  - the files: 7,579 restored, 0 SHA-1 mismatches, nothing missing beyond the 9 source gaps; `secret/` and `lang/` match
+    the manifest;
+  - the database: the point-in-time restore to the set's restore point, and the check passed on its second attempt (the
+    first hit Crunchy's role-password race, as in Pass A);
+  - the extra check passed: each marker is present or absent as the restore point requires, a synthetic user
+    authenticates, and a wrong password is refused.
+- The restore's objects were deleted afterwards.
+
+**Set B step 7, the soak's extras (2026-12-03):**
+- **An alert fired on purpose:** the integrity check with a 1-hour threshold failed, and the owner received its email.
+- **A pgBackRest full backup by hand** took 9 s. The differentials and incrementals had already run on schedule through
+  both nights.
+- **Every enabled scheduled task once, by hand, with the guard on:**
+  - 95 runs, and only 1 failed: the H5P content-type fetch, which needs outbound access, as expected;
+  - 30 tasks skipped, either disabled or their plugin disabled.
+- **Finding:** a failed backup Job alerts twice, our email and the platform's `KubeJobFailed`, and the platform's keeps
+  firing until the Job is deleted.
+- **Not done:**
+  - the 48 hours of metrics: the cluster's metrics API refuses our account, so the owner reads them in the console;
+  - rotation to 8 sets, deferred with the backup-pause drills to before prod (§9).
+
+**Test's window (2026-12-03): committed at 22:35Z.**
+- The record is [test-window-2026-12-03.md](test-window-2026-12-03.md).
+- E7 on test ran at the window's start, and prod's E7 moved into prod's window (§16).
+- **Found in the window and fixed:**
+  - **`9f80c6f`:** the moodledata backup's space check misread its volume through busybox `df` (two NFS volumes share a
+    device number in the pod), so test's and prod's nightly runs would have failed. It now uses `stat -f` on the
+    destination.
+  - **`fac126e`:** `offsite-copy.sh` now handles a published set's read-only folders and pods without `find` (Crunchy's
+    pgBackRest containers), with 34 of 34 local checks.
+- **Procedure notes:**
+  - the off-site reader goes on the ReadWriteOnce backup volume only after the backup Job (§13.3);
+  - the CP3 SSO login shows in the write check (§13.2);
+  - a dump taken after E1 carries `maintenance_enabled = 'cli mode'` (§13.2);
+  - after E7 the frozen checksums cover 710 tables, not 713.
+
 ## 1. Summary
 
 | | |
@@ -1126,8 +1180,11 @@ before the build, is clear for test → dev.
     Undo, from the `prereturn` capture (S14): `DB_NAME=moodle` everywhere it changed, the original backup target, revoke the
     grant, then drop `moodle_bailout`.
   - **E6** Decommissioning (Phase 5).
-  - **E7** Uninstalling `local_githubsync` from legacy test and prod (G1, V503). This happens in the same week, in both
-    environments, before any coexistence starts. Each environment is its own approved change with the `CLAUDE.md`
+  - **E7** Uninstalling `local_githubsync` from legacy test and prod (G1, V503). **Each runs at the start of its own
+    environment's cutover window** (owner, 2026-12-03): test's ran first in test's window on 2026-12-03, and prod's runs
+    first in prod's. Between the two windows, test (new stack, no githubsync) and prod (legacy, with it) differ by that one
+    plugin. That doesn't affect courses moving test → prod: githubsync has no backup or restore code, so an `.mbz` doesn't
+    mention it. Each environment is its own approved change with the `CLAUDE.md`
     prerequisites: a fresh verified backup (S6: our own, by content; V1505), a window, maintenance mode, a go/no-go and the
     rollback below.
     1. Save the plugin's code directory and its tables and `config_plugins` rows to the private folder.
@@ -1142,7 +1199,8 @@ before the build, is clear for test → dev.
        list; the site works.
 
     Rollback: restore the code directory, then run Moodle's install of that one plugin, and reload its saved rows if wanted.
-    Afterwards, prod and test still run identical plugin sets (454).
+    Once both are done, prod and test run identical plugin sets again (454). After E7, legacy has 710 tables, not 713, so
+    every table count recorded later (frozen checksums, dumps) expects 710.
 
   **Galera is never restarted, scaled or reconfigured before Phase 5.** A full Galera cold start is the failure mode behind
   the May 2026 eight-hour outage.
@@ -2398,7 +2456,7 @@ created with `--internal`, so it has no route to the internet.
   - **Repair legacy dev (Q17)** as its own approved dev-only step: Routes back on `web`. Galera read 5/5, Primary and Synced,
     on 2026-11-25; re-check it before Pass B.
   - **E7 rehearsal:** uninstall `local_githubsync` in legacy dev with the exact E7 commands, and roll it back once. Then
-    schedule E7 for test and prod in the same week, before §10.
+    schedule E7 for test and prod (each at the start of its own window since 2026-12-03, E7).
   - **Recovery package and restart proof (S8, RB09):** build the package for dev. From it alone, with the old pipeline
     untouched, start fresh legacy php, web and cron pods (delete one pod of each). Prove the site works. Repeat after
     draining a node, if the platform allows it. The test and prod packages are proven by their Pass C fixtures (J3).
@@ -2912,8 +2970,10 @@ PHP or Galera down, and backup-pause or cache faults.
 | An import interrupted halfway, recovered with `--abort` | Passed | Set A drill 4, 2026-12-01. Interrupted at 250 of 511 tables; the guarded drop replicated to all 5 nodes; frozen `moodle` matched 511 of 511 tables | test |
 | Out-of-scope SQL denied to the import account | Passed: 16 of 16 as expected, 14 of them refusals | Set A drill 5 | test |
 | Pass B's copy discarded | Done: 17 GiB freed | Set A step 6 | n/a |
-| Pass C for test: fixture, full return, S12 restore, largest `.mbz`, timings | Under way: the fixture, the timings, the largest `.mbz` and the full return passed; the S12 restore isn't run yet | Set B steps 1 to 5, 2026-12-01 and 02 (§0.14) | test |
-| Two soak nights (K1) | Night 1 of 2 passed | Pass C's first two 02:30 pauses. Night 1, 2026-12-02: a 94 s pause and the set published (§0.14) | test |
+| Pass C for test: fixture, full return, S12 restore, largest `.mbz`, timings | Passed | Set B steps 1 to 6, 2026-12-01 to 03: the S12 restore at scale onto empty storage passed on 2026-12-03 (§0.14) | test |
+| Two soak nights (K1) | Passed | Pass C's first two 02:30 pauses: night 1 a 94 s pause (the first set), night 2 a 9 s pause (no new files), both published (§0.14) | test |
+| The soak's extras | Partly done: one alert fired on purpose and received; a pgBackRest full by hand; every scheduled task once (one expected outbound failure) | Set B step 7, 2026-12-03 (§0.14). The 48 hours of metrics are read in the console; rotation to 8 sets is with the backup-pause drills | test, rest prod |
+| **Test's window** | **Committed 2026-12-03 at 22:35Z** | [test-window-2026-12-03.md](test-window-2026-12-03.md) | n/a |
 | Abandoned-return scenarios (V504, V601–V605): legacy PHP down, Galera unreachable, a long request, ELM | Not run | | prod |
 | Backup-pause edge cases (V801–V804), rotation and capacity | Not run | | prod |
 | Valkey and session faults under traffic (V1301, V1304, V1506) | Not run | | prod |
@@ -2943,12 +3003,19 @@ PHP or Galera down, and backup-pause or cache faults.
 
 ## 10. Phase 3: 950003-test (production-grade)
 
+*Done 2026-12-03:* test's window committed at 22:35Z
+([test-window-2026-12-03.md](test-window-2026-12-03.md)). Its bail-out window closes after Tuesday 8 December. What
+changed from the plan below:
+- E7 ran at the start of test's window, and prod's E7 moved into prod's window (E7);
+- the new stack was deployed during the window's staging, not some days before, and the pre-copy was skipped: the
+  window's own file copy took about 1.5 minutes.
+
 - **Before:**
   - tell the course developers about the window and the freeze on site-level administration (Q20); they already know
     automated course backups haven't run since May (Q21); and that the new site shows a maintenance page for about a
     minute at 02:30 each night while its backup runs (J1);
   - agree the window: from 17:00 Pacific, running overnight if needed; the site must be back by business hours (K2);
-  - **E7 done in both test and prod** (G1);
+  - **E7 on test** (G1), at the start of test's window (E7; until 2026-12-03 this said test and prod, the same week);
   - take fresh verified backups of the database **and** moodledata: our own, checked by content (S6, V1505);
   - build the test recovery package (S8), and pass Pass C for test (J3);
   - provision and verify test's static fence page (S13; test has none as of 2026-11-25);
@@ -2976,6 +3043,10 @@ PHP or Galera down, and backup-pause or cache faults.
 - **Tell the admins** that site-level administration is frozen for the bail-out window (Q20).
 - **Tell learners** and agree the window (from 17:00 Pacific, K2), including the nightly backup pause at 02:30 (J1).
 - **E4 in prod:** scale prod's pod-health-monitor to 0 before the new stack is installed.
+- **E7 in prod at the start of prod's window** (owner, 2026-12-03), before the freeze, as in test's window: our own backup
+  of prod verified by content first, then E7's steps and checks. The recovery package (S8) is built after E7.
+- **`build-exact` for prod at `9f80c6f` or later.** Earlier ops images misread the backup volume's free space, so every
+  nightly moodledata backup would fail (test's window, 2026-12-03).
 - Build the prod recovery package (S8), and pass Pass C for prod (J3).
 - **The load test passed** (§9 "Performance acceptance"; booked with Platform Services), and prod's temporary quota (D1)
   in place.
@@ -3045,18 +3116,18 @@ The timings are placeholders until Phase 1 measures them. Every step is approved
 | T+? | `deploy-950003` profile `bootstrap` (fenced: Postgres, volumes, Secrets and the backup role; no application), at the target shape within quota (§11.2) | Primary ready; quota not exceeded | §13.4 |
 | T+? | `pg_restore` into the new primary, then `scripts/ops/backup-role-grants.sql` (grants SELECT on `mdl_files` to `moodle-backup` and checks the role has nothing broader) (the nightly backup's role, C8); `compare-content.sh` against the frozen source; `check-filedir` | Only expected differences | Drop and recreate the new database; then §13.4 |
 | T+? | **Known gaps for the nightly backup:** `oc create configmap psa-moodle-known-gaps --from-file=known-gaps.txt=<the freeze's known-missing list>` (hashes only, from the private run folder; never in git). The profiles name it (`backup.moodledata.knownGapsConfigMap`) | The ConfigMap holds the same count as the freeze's list. Without it every backup alerts on every legacy gap (Pass B run 2: 1,399); the backup still runs and says the list is missing | Delete the ConfigMap |
-| T+? | `deploy-950003` profile `precommit`, `site_host=temporary`. Site in **web** maintenance; **clear sessions** (`DELETE FROM mdl_sessions`: the copied rows are legacy's, and no copied session may be used, V1203); purge caches; rebuild the search index; `check-outbound-guard.php`; `encryption-canary.php create` (V1012; after `compare-content`, so the canary is not a difference) | No pending upgrade; no sessions; guard values correct; `configure-cache.php --check` passes (§0.11); canary decrypts | n/a |
+| T+? | `deploy-950003` profile `precommit`, `site_host=temporary`. Site in **web** maintenance (a dump taken after E1 already carries `maintenance_enabled = 'cli mode'`, which Moodle treats as web maintenance; §13.3's `--disable` clears it); **clear sessions** (`DELETE FROM mdl_sessions`: the copied rows are legacy's, and no copied session may be used, V1203); purge caches; rebuild the search index; `check-outbound-guard.php`; `encryption-canary.php create` (V1012; after `compare-content`, so the canary is not a difference) | No pending upgrade; no sessions; guard values correct; `configure-cache.php --check` passes (§0.11); canary decrypts | n/a |
 | T+? | Re-verify the temporary Route's restriction (in place since creation, S15); checks by named reviewers through it, with wwwroot on the temporary host | Every response carries `X-PSA-Stack: psa-moodle`; other addresses are refused; a non-reviewer admin is refused | n/a |
 | **CP2** | **Go/no-go: does the new site work for admins?** | | §13.4 |
 | T+? | Generate exact Route undo patches from the captured YAML. `deploy-950003` profile **`review`**, `site_host=public`: wwwroot = public hostname, still maintenance, cron 0, guard on, and php may reach HTTPS for SSO's token exchange (V1204). SMTP stays blocked | Pods ready; the workflow's review checks pass (HTTPS policy present, app SMTP policy absent, cron 0) | `helm rollback` |
 | T+? | `restrict-routes.sh` on **both** prod Routes (S15), then **E3:** patch them: `spec.to.name` → `psa-moodle-web`, `spec.port.targetPort` → `http`, timeout annotation `900s`. Certificates untouched | Reviewer addresses get `X-PSA-Stack: psa-moodle`; other addresses are refused; the custom certificate is still served | Undo patches (Routes first), `unrestrict-routes.sh`, then `helm rollback` |
-| T+? | Reviewer checks through both public hostnames, including **SSO login**; §15 spot checks with **synthetic** records only; `reviewer-write-check.sql` finds nobody else | SSO login completes; `check-outbound-guard.php --expect=on` still passes (no email, ELM, web services or GitHub) | |
+| T+? | Reviewer checks through both public hostnames, including **SSO login**; §15 spot checks with **synthetic** records only; `reviewer-write-check.sql` finds nobody else. **The SSO check itself shows up** (test's window): the SSO account's sign-in logs a `\core\event\user_updated` with acting user 0 in the same second as its `user_loggedin` (the profile refresh from the identity provider). Accept exactly that pair, for the account that did the SSO check; anything else is a write | SSO login completes; `check-outbound-guard.php --expect=on` still passes (no email, ELM, web services or GitHub) | |
 | **CP3** | **Go/no-go: open the site?** | | Routes back, then §13.4. **No data lost.** |
 
 ### 13.3 The commit point (S11, S12, RB11)
 | T | Step | Verify |
 |---|---|---|
-| T+? | **S12 recovery set:** named pgBackRest backup after the restore, plus the matching moodledata archive and checksums; artifacts read back; the off-site copy written to the owner's encrypted disk and checked against the checksums (Q11). **Copy off-site with `offsite-copy.sh`**, in chunks of tens of MiB. Each chunk is checked against a source manifest read separately in the pod: every file's SHA-256, with a trailer that catches a short manifest. `REQUIRED` names the set's artifacts (the database backup, the inventories, `lang/`, `secret/`), and a missing artifact fails the copy however valid the tar is (V1502). In Pass B run 2, two single streams of about 130 MiB arrived short with exit status 0 | Each item recorded in the window log; `offsite-copy.sh` exits 0 |
+| T+? | **S12 recovery set:** named pgBackRest backup after the restore, plus the matching moodledata archive and checksums; artifacts read back; the off-site copy written to the owner's encrypted disk and checked against the checksums (Q11). **Copy off-site with `offsite-copy.sh`**, in chunks of tens of MiB. Each chunk is checked against a source manifest read separately in the pod: every file's SHA-256, with a trailer that catches a short manifest. `REQUIRED` names the set's artifacts (the database backup, the inventories, `lang/`, `secret/`), and a missing artifact fails the copy however valid the tar is (V1502). In Pass B run 2, two single streams of about 130 MiB arrived short with exit status 0. **Order (test's window):** run the moodledata backup Job first, and only then create the read-only reader pod for the set's copy, then delete it before the next 02:30 run. The backup volume is ReadWriteOnce, so a reader that holds it blocks the Job (Multi-Attach). Run the copy under bash; build the chunk list in bash, not zsh. The pgBackRest repository is copied from the repository host's `pgbackrest` container (no `find` there; `offsite-copy.sh` lists with `tar` instead) | Each item recorded in the window log; `offsite-copy.sh` exits 0; the reader pod deleted |
 | T+? | **Record the commit point** in the window log: time, the exact command about to run, and the **ELM baseline** (the latest `local_psaelmsync` log id and time on the new site). From the next step on, going back means §14 | Logged before continuing |
 | T+? | `helm upgrade` with `outbound=on` and `cron=on` (this also renders the SMTP egress policy, C9). **This is the commit point, even if the rollout fails part-way** | `check-outbound-guard.php` shows real values; a cron run succeeds |
 | T+? | `unrestrict-routes.sh` on both prod Routes; `php admin/cli/maintenance.php --disable` on the new site; announce | Learners and authors can log in; a test email arrives; the first real ELM completion appears in the plugin's log |
@@ -3095,6 +3166,10 @@ backup):
 - the daily `reverse-precheck.sh` (§14.0).
 
 Record each check in the window log.
+
+**A failed backup or check Job alerts twice:** our email and the platform's `KubeJobFailed`. The platform's keeps
+firing until the Job is deleted. Save its log to the window's folder, then delete it (its own approved change in test
+and prod).
 
 **After Valkey was unreachable but kept its data: purge the caches.**
 - A Valkey that stops answering is restarted by its liveness probe and comes back **empty**, so it can't serve anything
@@ -3461,6 +3536,9 @@ If the new site cannot resume and the return cannot complete:
 | 2026-11-26 | Pass A setup approved and done: Artifactory credentials copied from the platform-managed account into the repository secrets; `psa-moodle-deployer` (admin in `950003-dev` only) and its token; GitHub environment `950003-dev` with the owner as required reviewer | Owner |
 | 2026-11-30 | **Drill split.** Before test's window: Set A (the CP1 and CP2 rollbacks, new PHP and Postgres unavailable, a failed Helm rollout, an interrupted import, out-of-scope SQL). Before prod's window: the abandonment, backup-pause, cache and session, and HA drills. Recorded with the evidence matrix in §9 (V1507) | Owner |
 | 2026-11-30 | The load test gates **prod's** window, not Pass C or test's window: Platform Services is backlogged (prod quota request of 2026-11-25 still waiting) and test's users are a handful of course developers. One email the same day chases the quota and books the test | Owner |
+| 2026-12-03 | Test's window brought forward to Thursday 3 December, from the late morning Pacific; test's pre-copy skipped (the window's copy takes about 1.5 minutes) | Owner |
+| 2026-12-03 | **Prod's E7 moves into prod's own window** (no prod downtime on 3 December). Test and prod differ by `local_githubsync` until then, which doesn't affect `.mbz` courses (the plugin has no backup or restore code) | Owner |
+| 2026-12-03 | Test's window: CP1, CP2 and CP3 go; the backup space fix (`9f80c6f`) built and deployed in the window with only the ops digest changed; **commit** at 22:35Z | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
