@@ -33,7 +33,7 @@ code{font-family:var(--mono);font-size:.92em;overflow-wrap:anywhere}
 .figs span{display:block;font-size:14px;color:var(--muted);margin-top:4px}
 .figs .now dd{background:var(--yel);color:var(--onyel);display:inline;padding:0 4px}
 .tl{padding-top:0;padding-bottom:6px}
-.fig{position:relative;height:196px}
+.fig{position:relative;height:236px}
 .fig>svg{position:absolute;inset:0;width:100%;height:100%}
 .key{font-size:14px;color:var(--muted);margin-top:2px}
 .bar{background:var(--bg);border-block:1px solid var(--rule);padding:12px max(4vw,16px)}
@@ -157,8 +157,8 @@ button:focus-visible{outline:3px solid var(--yel);outline-offset:2px;box-shadow:
       <p class="lede">How psa-moodle is built up beside moodle-nginx in 950003-dev, -test and -prod: every runbook stage from the read-only discovery on 18 November to decommission. Before each commit point, every step can be undone with no data lost.</p>
     </div>
     <dl class="figs">
-      <div class="now"><dt>Now, 3 Dec</dt><dd>Pass C for test</dd><span>last steps in dev; E7 on test and prod tonight</span></div>
-      <div><dt>Test's window</dt><dd>Fri 4 Dec</dd><span>earliest; Mon 7 Dec with a day's buffer</span></div>
+      <div class="now"><dt>Now, 3 Dec</dt><dd>E7 tonight</dd><span>Pass C for test passed; test's window follows</span></div>
+      <div><dt>Test's window</dt><dd>Thu 3 Dec</dd><span>tonight, brought forward from Fri 4 Dec</span></div>
       <div><dt>Prod's window</dt><dd>Thu 10 Dec</dd><span>earliest; Mon 14 Dec with a buffer</span></div>
     </dl>
   </div>
@@ -222,7 +222,7 @@ button:focus-visible{outline:3px solid var(--yel);outline-offset:2px;box-shadow:
 
 <footer class="band foot">
   <div class="wrap">
-    <p>Drawn from <code>docs/replatform-950003-runbook.md</code> (draft v1.6) and <code>docs/plan-week-2026-11-30.md</code>, status as of 3 December 2026. Times marked Z are UTC; windows start at 17:00 Pacific. The plan is simplified: one box per workload, replica counts shown where the runbook records them.</p>
+    <p>Drawn from <code>docs/replatform-950003-runbook.md</code> (draft v1.6) and <code>docs/plan-week-2026-11-30.md</code>, status as of 17:35Z on 3 December 2026. Times marked Z are UTC; windows start at 17:00 Pacific. The plan is simplified: one box per workload, replica counts shown where the runbook records them.</p>
   </div>
 </footer>
 
@@ -375,51 +375,51 @@ const STEPS=[
  back:'Until the return\'s commit, <code>legacy-cleanup.sh</code> switches back and drops the return database, only on fresh proof.',ref:'§14, §0.14',lap:'reverse: 44 s',
  set:{'dev.L.galera':db('moodle','fx_test:frozen','fx_test_bailout'),'dev.L.fx':{note:'fx-test, now on moodle_fx_test_bailout'},'dev.N.route':{note:'reviewers only'}},
  fl:[['dev.N.pg','lap','pg_dump'],['lap','dev.L.galera','import, 52 s'],['dev.N.data','dev.L.fx','345 new files']]},
-{d:'2026-12-03',when:'3 Dec, today',st:'today',env:['dev'],t:'Today: soak night 2, the S12 restore, then the copy deleted',
- s:'The second 02:30 backup pause on test\'s copy; then the fixture removed and the S12 combined restore from a named recovery set onto empty storage; then every copy of test\'s data deleted (S16).',
- b:['The S12 restore proves the database and files come back as a pair: every referenced file present, the encryption canary decrypting, the time recorded.','Soak extras alongside: each scheduled task run once, pgBackRest backups by hand, an alert fired on purpose.','S16 deletion, dated in the log: the release and every PVC, the restore drill, the fixture\'s database and volume.'],
- back:'Nothing here touches test or prod.',ref:'§9 Pass C, §3 S12 and S16',
- set:{'dev.L.fx':GONE,'dev.L.galera':db('moodle'),'dev.N.restore':on('named recovery set onto empty storage'),'dev.N.repo':on('night 2'),'dev.lane':'restore, then delete'}},
-{d:'2026-12-03',when:'Thu 3 Dec, evening',st:'plan',env:['test','prod'],t:'E7 on test, then on prod',
- s:'Two short windows, each its own approval: the unused GitHub sync plugin uninstalled from legacy test and then legacy prod, so no copy of their data can call GitHub.',
- b:['Each: a fresh backup verified by content, maintenance mode, the uninstall, <code>upgrade.php</code> to recompute the version hashes, then a clean <code>--is-pending</code> and cron running.','Rehearsed in legacy dev on 30 November, including the rollback.','Test and prod keep identical plugin sets (454), so courses still move test → prod as <code>.mbz</code> files.','By now dev is clean again: test\'s copy and the restore drill deleted.'],
+{d:'2026-12-03',when:'3 Dec, 09:30–17:33Z',st:'done',env:['dev'],t:'Soak night 2, the fixture deleted, and the S12 restore',
+ s:'Soak night 2 passed with a 9-second backup pause. Then the fixture was deleted, and the S12 paired restore of a named recovery set onto empty storage passed in 4 min 17 s and was cleaned up.',
+ b:['Night 2: no new files, the second of 7 retained sets, and the integrity check passed.','The restore brought back 7,579 files with only the 9 known gaps, the encryption canary decrypting, the custom language string, and a probe user signing in from the CLI.','The synthetic markers matched the restore point: the expected ones present, the others absent. Database and files come back as a pair.','Test\'s copy stays in dev, with its synthetic markers, until S16 deletes it.'],
+ back:'Nothing here touches test or prod.',ref:'§9 Pass C, §3 S12',
+ set:{'dev.L.fx':GONE,'dev.L.galera':db('moodle'),'dev.N.restore':on('named set, restored in 4 min 17 s'),'dev.N.repo':on('night 2: 9 s pause'),'dev.lane':'S12 restore passed'}},
+{d:'2026-12-03',when:'Tonight, before test\'s window',st:'today',env:['test','prod'],t:'Today: E7 on test, then on prod',
+ s:'Two short windows, each its own approval: the unused GitHub sync plugin uninstalled from legacy test and then legacy prod, so no copy of their data can call GitHub. Before them: the soak extras in dev and the window\'s operator checklist.',
+ b:['Each: a fresh backup verified by content, maintenance mode, the uninstall, <code>upgrade.php</code> to recompute the version hashes, then a clean <code>--is-pending</code> and cron running.','Rehearsed in legacy dev on 30 November, including the rollback.','Test and prod keep identical plugin sets (454), so courses still move test → prod as <code>.mbz</code> files.','Soak extras in dev: each scheduled task run once, pgBackRest backups by hand, an alert fired on purpose.'],
  back:'Restore the plugin\'s saved code directory, reinstall that one plugin, and reload its saved rows if wanted.',ref:'§3 E7',
- set:Object.assign(drop('dev'),{'test.L.php':{note:'githubsync gone'},'prod.L.php':{note:'githubsync gone'},'dev.lane':'clean'}),
+ set:{'test.L.php':{note:'githubsync gone'},'prod.L.php':{note:'githubsync gone'},'dev.N.restore':GONE,'dev.lane':'test\'s copy, until S16'},
  fl:[['test.L.galera','lap','verified backups'],['prod.L.galera','lap','']]},
-{d:'2026-12-04',when:'Before the window',st:'plan',env:['test'],t:'Test: psa-moodle installed beside legacy test',
+{d:'2026-12-03',when:'Thu 3 Dec, after E7',st:'plan',env:['test'],t:'Test: psa-moodle installed beside legacy test',
  s:'Go/no-go for test\'s window first (§9\'s exit gate). Then the new stack goes in beside legacy test with test\'s exact image: fenced, no install, outbound blocked, cron off, two Postgres instances, reviewers only.',
  b:['E4 in test: legacy <code>build.yml</code> paused and the health monitor scaled to 0 before the install.','Referenced files (about 1.7 GiB) pre-copied while legacy is live: filedir is append-only, so this is safe.','Test fits its existing quota: about 93.1 of 96 GiB with both stacks.'],
  back:'<code>helm uninstall</code> and delete its PVCs; nothing of legacy test changed.',ref:'§10, §13.1 T−7d',
  set:Object.assign(stack('test',{app:'fenced',pg:2,data:'pre-copied files'}),{'test.L.mon':zero('0 (E4)'),'test.out':'blocked','test.lane':'coexistence','gh.build':'legacy build.yml: paused (E4)'}),
  fl:[['test.L.data','test.N.data','1.7 GiB']]},
-{d:'2026-12-04',when:'Fri 4 Dec, 17:00',st:'plan',env:['test'],t:'Test\'s window, T0: freeze legacy test',
- s:'From 17:00 Pacific. Legacy test\'s state is captured, then it is frozen: CLI maintenance, running tasks drained, cron to 0, Galera quiet for five minutes, and a final dump verified.',
- b:['<code>state-capture.sh precutover</code> records maintenance mode, cron, every Route\'s YAML and <code>DB_NAME</code>: a rollback restores exactly this (S14).','Everything else in legacy keeps running (D1). Galera is never scaled or restarted.','The latest-abort time comes from the rehearsals\' measured durations. Monday 7 December if Friday slips.'],
+{d:'2026-12-03',when:'Thu 3 Dec, evening',st:'plan',env:['test'],t:'Test\'s window, T0: freeze legacy test',
+ s:'This evening, after E7. Legacy test\'s state is captured, then it is frozen: CLI maintenance, running tasks drained, cron to 0, Galera quiet for five minutes, and a final dump verified.',
+ b:['<code>state-capture.sh precutover</code> records maintenance mode, cron, every Route\'s YAML and <code>DB_NAME</code>: a rollback restores exactly this (S14).','Everything else in legacy keeps running (D1). Galera is never scaled or restarted.','The latest-abort time comes from the rehearsals\' measured durations; each stop under S10 moves the window by about a day.'],
  back:'<code>state-restore.sh precutover</code>: no data lost.',ref:'§13.1',
  set:Object.assign(freeze('test'),{'test.lane':'window: frozen'}),
  fl:[['test.L.galera','lap','final dump'],['test.L.data','test.N.data','final delta']]},
-{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'CP1: is the data correct?',
+{d:'2026-12-03',when:'Thu 3 Dec',st:'plan',env:['test'],t:'CP1: is the data correct?',
  s:'On the laptop: restore the dump, drop the reviewed extra tables, check every version, convert with tool_dbtransfer, compare content both ways. Only the expected differences may remain.',
  b:['Rehearsed with test\'s own data on 1 December: 89 s, 511 tables identical.','A version mismatch stops the pipeline: nothing ever upgrades a copy (S7).','The owner makes the go or no-go call.'],
  back:'No-go: §13.4, legacy back to its captured state. No data lost.',ref:'§13.1, §15',lap:'test: convert, compare'},
-{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'CP2: does the new site work for admins?',
+{d:'2026-12-03',when:'Thu 3 Dec',st:'plan',env:['test'],t:'CP2: does the new site work for admins?',
  s:'The converted database is restored into the new Postgres and the site starts in web maintenance on its temporary hostname: sessions cleared, caches purged, search index rebuilt, outbound guard checked. Named reviewers check it.',
  b:['Every response must carry <code>X-PSA-Stack: psa-moodle</code>, so nobody mistakes which stack answered.','Other addresses are refused, and so is a non-reviewer admin from an allowed address.','Test\'s 9 known missing files loaded as known gaps, so the nightly backup doesn\'t alert on them.'],
  back:'Writer fence or full shutdown, then §13.4. Rehearsed with the new php at 0 and Postgres down: legacy open 19 s later.',ref:'§13.2',
  set:Object.assign(stack('test',{app:'maint',pg:2,db:['moodle']}),{'test.out':'blocked'}),
  fl:[['lap','test.N.pg','pg_restore']]},
-{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'CP3: open the site?',
+{d:'2026-12-03',when:'Thu 3 Dec',st:'plan',env:['test'],t:'CP3: open the site?',
  s:'The public Route is restricted to reviewers and repointed at psa-moodle-web, certificate untouched. Reviewers sign in with SSO on the real hostname and check courses with synthetic records.',
  b:['The review profile lets php reach HTTPS for SSO\'s token exchange; email, ELM, web services and GitHub stay blocked.','<code>reviewer-write-check.sql</code> must find no writes by anyone outside the reviewer list.','Undo patches for the Route are generated from the captured YAML before it moves.'],
  back:'Routes back with the saved patches, then §13.4. No data lost.',ref:'§13.2',
  set:{'test.route':{to:'N',lock:1},'test.out':'sso'}},
-{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'Test\'s commit point: course developers on psa-moodle',
+{d:'2026-12-03',when:'Thu 3 Dec',st:'plan',env:['test'],t:'Test\'s commit point: course developers on psa-moodle',
  s:'First a named recovery set: a pgBackRest backup and the matching files, copied to the owner\'s encrypted disk and checked. Then the commit is logged with the ELM baseline, outbound and cron go on, the Route is unrestricted and maintenance ends.',
  b:['The commit point is the first action that can produce an external effect, even if that rollout fails part-way (S11).','Checks after opening: a test email arrives, a cron run succeeds, the first real ELM completion is logged.','Legacy test stays frozen and running: CLI maintenance, cron at 0, Galera untouched.'],
  back:'From here, going back is a second migration (§14), rehearsed end to end on 2 December.',ref:'§13.3, §3 S11 and S12',lap:'recovery set, checked',
  set:{'test.N.php':on('live'),'test.N.cron':on('on'),'test.out':'on','test.route':{to:'N',lock:0},'test.lane':'live on psa-moodle'},
  fl:[['test.N.pg','lap','recovery set'],['test.N.data','lap','']]},
-{d:'2026-12-07',when:'Mon 7 – Wed 9 Dec',st:'plan',env:['test'],t:'Test\'s bail-out window: 3 business days',
+{d:'2026-12-04',when:'Fri 4 – Tue 8 Dec',st:'plan',env:['test'],t:'Test\'s bail-out window: 3 business days',
  s:'Course developers work on the new test site while legacy test waits, frozen and running. Every night the backup pause, the newest set\'s age and the logs are checked, and reverse-precheck looks for anything that would block a return.',
  b:['Site-level administration is frozen for the window (Q20).','Prove the course flow: a course backed up on the new test restores into legacy prod.','If a return is needed: §14, the procedure rehearsed into test\'s fixture (68 minutes).'],
  back:'A §14 return within the window; after it closes, backups only.',ref:'§10, §13.5',
@@ -427,7 +427,7 @@ const STEPS=[
  fl:[['test.N.data','prod.L.data','.mbz course flow']]},
 {d:'2026-12-07',when:'From Mon 7 Dec',st:'plan',env:['dev','prod'],t:'Before prod: Pass C for prod, the load test, the deferred drills',
  s:'In dev, one state at a time: prod\'s data in its own fixture and the new stack, then prod\'s shape (php 3, web 3, Postgres 3) for failover, evictions and the load test that gates prod\'s window.',
- b:['Load test: 1,500 users and 3,000 requests a minute; proposed pass mark, each page\'s p95 within 20% of legacy\'s. Legacy loads a page in about 200 ms, and losing that is a deal breaker.','Platform Services reviews and schedules the test, even inside dev.','Deferred drills: abandoned returns with legacy PHP or Galera down, backup-pause edge cases, Valkey and session faults under traffic.'],
+ b:['First, test\'s copy deleted from dev (S16), dated in the log.','Load test: 1,500 users and 3,000 requests a minute; proposed pass mark, each page\'s p95 within 20% of legacy\'s. Legacy loads a page in about 200 ms, and losing that is a deal breaker.','Platform Services reviews and schedules the test, even inside dev.','Deferred drills: abandoned returns with legacy PHP or Galera down, backup-pause edge cases, Valkey and session faults under traffic.'],
  back:'Dev only; every copy deleted at the end (S16).',ref:'§9, §11.1',lap:'prod: about 10 minutes',
  set:Object.assign(stack('dev',{pg:3,web:'nginx ×3',php:'×3, load test',db:['moodle']}),{'dev.L.fx':on('fx-prod: prod\'s legacy, from its package'),'dev.L.galera':db('moodle','fx_prod'),'dev.out':'blocked','dev.lane':'Pass C prod, HA, load'}),
  fl:[['prod.L.galera','lap','prod dump'],['lap','dev.N.pg','prod, converted']]},
@@ -539,8 +539,8 @@ function drawTL(){
   const Wt=tl.clientWidth,Ht=tl.clientHeight;if(!Wt)return;
   const ml=14,mr=14,d0=dayN('2026-11-16'),d1=dayN('2026-12-22'),X=d=>ml+(d-d0)/(d1-d0)*(Wt-ml-mr),nar=Wt<560;
   const ax=Ht-34,base=ax-14;
-  const PH=[[0,'2026-11-18','2026-11-19','0 discovery','0'],[1,'2026-11-19','2026-11-26','1 local prep','1'],[0,'2026-11-26','2026-12-10','2 dev rehearsals','2 dev'],[1,'2026-12-04','2026-12-10','3 test','3'],[0,'2026-12-10','2026-12-18','4 prod','4'],[1,'2026-12-18','2026-12-22','5 decommission','5']];
-  const BO=[[1,'2026-12-07','2026-12-10'],[0,'2026-12-11','2026-12-18']];
+  const PH=[[0,'2026-11-18','2026-11-19','0 discovery','0'],[1,'2026-11-19','2026-11-26','1 local prep','1'],[0,'2026-11-26','2026-12-10','2 dev rehearsals','2 dev'],[1,'2026-12-03','2026-12-09','3 test','3'],[0,'2026-12-10','2026-12-18','4 prod','4'],[1,'2026-12-18','2026-12-22','5 decommission','5']];
+  const BO=[[1,'2026-12-04','2026-12-09'],[0,'2026-12-11','2026-12-18']];
   let s=`<defs><pattern id="tH" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hl" x1="1" y1="0" x2="1" y2="6"/></pattern></defs>`;
   PH.forEach(([r,a,b,l,sl])=>{const y=r?46:20,t=nar?sl:l,xa=X(dayN(a)),over=xa+t.length*7.6>Wt-mr;s+=`<rect class="tlp" x="${xa}" y="${y}" width="${Math.max(3,X(dayN(b))-xa-2)}" height="8" rx="2"/><text class="tlpl"${over?' text-anchor="end"':''} x="${over?Wt-mr:xa}" y="${y-5}">${esc(t)}</text>`});
   BO.forEach(([r,a,b])=>{const y=r?46:20;s+=`<rect class="tlbo" x="${X(dayN(a))}" y="${y}" width="${X(dayN(b))-X(dayN(a))-2}" height="8"/>`});
