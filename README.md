@@ -1,15 +1,14 @@
 # PSA Moodle
 
-A replacement deployment of PSA Moodle for the BC Gov Private Cloud on
-OpenShift Silver. This repository contains the container builds, local Podman
-stack, Helm chart, deployment workflows, and operational scripts for the new
-platform.
+PSA Moodle is the BC Public Service's learning site, built on Moodle 4.5. It runs on the BC Gov Private Cloud
+(OpenShift Silver) in the `950003` namespaces.
 
-The application uses Moodle 4.5 with PostgreSQL, Valkey, nginx, and PHP-FPM.
-Moodle, its plugins, and the PSA theme are packaged into container images;
-shared storage holds Moodle data rather than application code. The design
-replaces the legacy `bcgov/moodle-nginx` deployment's MariaDB Galera database,
-shared application-code volume, and custom Redis proxy arrangement.
+This repository holds everything that builds and runs it:
+- the container images;
+- the Helm chart;
+- the build and deploy workflows;
+- the operations scripts;
+- the documentation.
 
 ## Environment roles: read this first
 
@@ -21,7 +20,7 @@ Three environments serve PSA Moodle. Two of them are production.
 | `950003-test` | Course developers and instructional designers, who build courses here and move them to prod as `.mbz` course backups | **Production** |
 | `950003-dev` | Nobody. It is ephemeral and can be wiped at any time. | The only place for experiments |
 
-These rules apply to test and prod, and to any namespace that later takes over either role, including the replacement's own `-test`:
+These rules apply to test and prod, and to any namespace that later takes over either role:
 
 - **No experiments.** Load tests, restore and failover drills, deliberate-corruption tests, untried scripts and configuration changes are proven in dev or locally first, never in test or prod.
 - **No change without preparation.** Each change needs a fresh verified backup of the database and moodledata, a window agreed with the people who use the environment, maintenance mode, a go/no-go check before users return, and a written rollback.
@@ -29,187 +28,148 @@ These rules apply to test and prod, and to any namespace that later takes over e
 - **Test's data is not disposable.** Its database, files and configuration are never reset, refreshed from prod or overwritten without the course developers' agreement.
 - **Reading is fine.** Read-only inspection of test and prod needs no window.
 
+## Architecture
 
-## Current direction
-
-> **Superseded, pending review (2026-11-18).** The current plan is to replatform **inside** the
-> existing 950003 namespaces, not in a new project set. See
-> [docs/replatform-950003-runbook.md](docs/replatform-950003-runbook.md), a draft for review.
-> The text below records the earlier direction.
-
-**The next step is to request a new Silver project set.** The `a58ce1` license
-plate hosts the proof of concept; it is not the destination for the full
-replacement. The new license plate has not yet been assigned.
-
-| Project set | Role |
-|---|---|
-| `950003` | Existing Moodle deployment |
-| `a58ce1` | Replacement proof of concept, deployed in `a58ce1-dev` |
-| New license plate, pending | Intended home for the replacement's dev, test, prod, and tools namespaces |
-
-Register the new project set first, then use the
-[quota request](docs/quota-request.md) for the capacity adjustment. It contains
-proposed totals, form responses, and allocation calculations. The accompanying
-[evidence report](docs/quota-evidence.md) adds fresh inventories and fourteen days
-of production and prototype metrics collected on 2026-10-26. The totals below
-remain provisional pending agreement on the deployment and recovery scope.
-
-| Namespace | Requested CPU (cores) | Requested memory (GiB) | Requested storage (GiB) |
-|---|---:|---:|---:|
-| Development | 6 | 32 | 256 |
-| Test | 6 | 32 | 256 |
-| Production | 6 | 32 | 256 |
-| Tools | 0.5 | 2 | 1 |
-
-These are proposed initial totals, with CPU and memory budgeted as pod requests.
-Matching dev/test/prod ceilings allow the same topology, scaling, rollout, and
-recovery exercises in each environment. They are not measured production
-requirements, and some of the budgeted components still need implementation.
-
-**Production cutover remains a separate, later decision.** Provisioning a new
-project set does not mean the replacement is ready to take production traffic.
-
-## What is implemented, and what remains
-
-The proof of concept demonstrates Moodle running on Crunchy PostgreSQL in
-Silver. The repository also contains multi-replica chart settings, network
-policies, monitoring, autoscaling, and backup verification tooling. Those files
-are not evidence that every feature has been deployed or validated.
-
-| Area | Current implementation and remaining work |
-|---|---|
-| Application | Images include Moodle, five plugins, and the PSA theme. Plugin behaviour, SSO, and representative course workflows still need validation. |
-| Database | Crunchy PostgreSQL with pgBackRest. The chart supports three instances; the PoC uses one. Migration from the existing database, sizing, and failover need rehearsal. |
-| Sessions and cache | Authenticated Valkey in OpenShift, currently a single replica. HA and session survival during failover remain to be implemented and tested. |
-| Moodle tasks | A single long-running cron Deployment loops `cron.php` with a 60-second interval. The chart retains a CronJob option. |
-| Backup and recovery | Database backup configuration and integrity/restore jobs exist. Moodle file backups, a secondary database backup destination, and a complete recovery drill remain outstanding. Moodle data snapshots are disabled. |
-| Monitoring | Exporters, monitoring resources, and alert rules are in the chart; monitoring is disabled in the PoC profile. Alert routing and operational validation remain. |
-| Delivery | GitHub Actions workflows exist for builds, deployment, and scheduled rebuilds. Registry provisioning and deployment credentials are outstanding in the recorded plan. There is no production values file or production deployment workflow path. |
-
-The [quota request](docs/quota-request.md) defines the new environment's planning
-assumptions and implementation boundaries. The [next steps](docs/next-steps.md)
-and [platform alignment review](docs/bcgov-alignment-review.md) provide further
-operational context; their older namespace-specific instructions need adapting
-to the new project set.
-
-## Preparing the new project set
-
-The current configuration still contains `a58ce1` registry paths, namespace
-examples, and PoC route names. The existing dev profile also uses fewer replicas
-than test, so it does not yet implement the new plan for matching HA topology.
-
-Once the new license plate is assigned:
-
-1. Confirm the provisioned quotas, storage-class allowances, and operator access
-   against the [initial quota request](docs/quota-request.md).
-2. Configure the image registry and build credentials for the new project.
-   Update registry paths in the Makefile, chart values, Compose registry
-   overrides, and GitHub Actions workflows.
-3. Prepare environment values, routes, SSO clients, alert recipients, and
-   deployment secrets for the new namespaces. Reconcile the existing dev/test
-   profiles with the proposed topology and resource budget.
-4. Validate a clean installation, then exercise scaling, failover, backups, and
-   complete recovery with representative data in dev before planning cutover.
-   Never use test for these exercises (see [Environment roles](#environment-roles-read-this-first)).
-
-The [PoC deploy runbook](docs/poc-deploy-runbook.md) records how the demonstration
-was deployed. Treat its internal-registry settings and `a58ce1-dev` commands as
-PoC-specific instructions, not as the new environment's deployment defaults.
-
-## Local development
-
-Use GNU Make and a running Podman installation with `podman compose` available.
-Builds need network access to fetch base images, Moodle, plugins, and the theme.
-If using standalone `podman-compose`, pass `COMPOSE=podman-compose` to Make.
-
-From the repository root:
-
-```sh
-make build
-make up
-make ps
-
-# Once the database and PHP service are healthy, initialize a fresh database.
-make install
+```mermaid
+flowchart LR
+  user([Browser]) --> route[OpenShift Route]
+  route --> web["web<br/>nginx"]
+  web --> php["php<br/>PHP-FPM + Moodle"]
+  cron["cron<br/>Moodle's scheduled tasks"]
+  php --> pg[("Postgres<br/>database + sessions")]
+  php --> valkey[("Valkey<br/>application cache")]
+  php --> md[("moodledata<br/>files")]
+  cron --> pg
+  cron --> valkey
+  cron --> md
+  pg --> repo[("pgBackRest<br/>repository")]
+  md -.->|nightly, 02:30| sets[("moodledata<br/>backup sets")]
 ```
 
-Open <http://localhost:8080>. The default local login is `admin` with password
-`Admin-1234!`; these are development credentials. The installer accepts
-`ADMIN_USER`, `ADMIN_PASS`, and `ADMIN_EMAIL` overrides.
+**The application code is in the images, not on shared storage.** Moodle, its add-ons and the PSA theme are built into
+the php image, and the web and cron images copy the same tree. The shared volume holds Moodle's files only.
 
-Builds default to `linux/amd64` to match OpenShift. For native local builds on
-Apple Silicon, use `make build PLATFORM=linux/arm64`.
-
-The local stack runs PostgreSQL 15, Valkey 7.2, PHP-FPM, nginx, and the cron
-runner. Database and Valkey volumes persist between runs; Moodle files live in
-the ignored `moodledata/` bind mount.
-
-| Command | Purpose |
+| Component | What it is |
 |---|---|
-| `make help` | List available targets |
-| `make up` / `make down` | Start or stop the stack while retaining data |
-| `make logs` / `make ps` | Inspect logs or service state |
-| `make shell-php` | Open a shell in the PHP container |
-| `make psql` / `make valkey` | Open the local database or cache CLI |
-| `make purge-cache` | Purge Moodle caches |
-| `make upgrade` | Run Moodle's CLI database upgrade after updating the application images |
-| `make chart-check` | Lint and render the dev/test Helm profiles locally; requires Helm |
-| `make clean` | **Delete local database/cache volumes and `moodledata/`** |
+| **web** | nginx (unprivileged). Serves static files from its own copy of the code, and passes PHP requests to php |
+| **php** | PHP-FPM 8.3 with Moodle 4.5, its add-ons and the theme |
+| **cron** | One Deployment that runs Moodle's `cron.php` in a loop |
+| **Postgres** | Crunchy Postgres 15, managed by the Crunchy operator. It holds Moodle's database and its sessions (Moodle's database session handler) |
+| **Valkey** | Moodle's application cache, with no persistence |
+| **moodledata** | A shared (RWX) file volume holding Moodle's files |
+| **Route** | The site's hostname. It can be limited to listed addresses while a site is under review |
 
-## Images and application updates
+**How big each environment is:**
 
-[Containerfile.php](Containerfile.php) fetches Moodle from `MOODLE_405_STABLE`
-and assembles the application tree. The web and cron builds copy that tree so
-all three images share the same application code. The build includes
-`block_course_search`, `local_githubsync`, `local_psaelmsync`, `mod_pathcurator`,
-`mod_hvp`, and `theme_bcgovpsa`.
+| | prod | test | dev |
+|---|---|---|---|
+| web and php pods | 3 each | 2 each | sized per exercise |
+| Postgres instances | 3 | 2 | sized per exercise |
 
-Local and OpenShift builds use separate configuration variants under
-[config/moodle](config/moodle/). Use `MOODLE_CONFIG_VARIANT=openshift` for cluster
-images. Normal builds fetch upstream branches, so rebuilding may also change
-Moodle, plugin, or theme code.
+**Backups:**
+- **The database:** pgBackRest takes a weekly full, a daily differential and an hourly incremental backup. It keeps
+  8 days of point-in-time recovery, on backup storage.
+- **The files:** a nightly moodledata backup runs at 02:30 Pacific. It pauses Moodle's writers briefly, then records a
+  set of files that matches a database restore point. Seven sets are kept.
+- **Checks and alerts:**
+  - a daily integrity check confirms the backups are recent and the repository is healthy;
+  - a daily check alerts if the newest matching database and file pair gets too old;
+  - alerts go by email through the government SMTP relay.
 
-The PHP-FPM and cron Containerfiles currently pin PHP to `8.3.36`. Update both
-pins together when changing the runtime. A rebuild does not advance an explicit
-version pin, and changing a Containerfile does not update running containers.
-For local updates:
+**The network:**
+- Every pod's incoming and outgoing traffic is denied unless a NetworkPolicy allows it.
+- The **outbound guard**, the chart's `moodle.outbound` setting, can switch off everything the site sends outward: email,
+  the ELM completion sync, web services and GitHub sync.
+- While the guard is on, only named reviewer accounts are site admins. So a copy of real data can run without
+  contacting anyone.
 
-```sh
-make build
-podman compose up -d --force-recreate php web cron
-podman compose exec -T php php -v
-podman compose exec -T cron php -v
-```
+### Images
 
-For a runtime-only patch that must preserve deployed application code and
-configuration, [Containerfile.runtime-patch](Containerfile.runtime-patch) accepts
-`DEPLOYED_IMAGE` and `RUNTIME_IMAGE`. Build separate PHP and cron patch images
-from the appropriate updated runtimes, use the deployed PHP image's digest as
-the application source, and verify code hashes, extensions, and startup before
-rollout. Normal releases should promote tested image tags through environments.
+Four images, all built from this repository:
 
-## Repository guide
+| Image | Built from |
+|---|---|
+| `php` | [Containerfile.php](Containerfile.php): Debian with PHP-FPM, Moodle and the add-ons |
+| `web` | [Containerfile.web](Containerfile.web): nginx, with the code copied from php |
+| `cron` | [Containerfile.cron](Containerfile.cron): PHP's CLI, with the code copied from php |
+| `ops` | [Containerfile.ops](Containerfile.ops): the tools for the backup and check jobs |
+
+**The add-ons:**
+- `block_course_search`;
+- `local_psaelmsync`, which sends course completions to ELM;
+- `mod_pathcurator`;
+- `mod_hvp`;
+- the `theme_bcgovpsa` theme.
+
+**Two builds:**
+- **`build-exact`** builds what the `950003` environments run. It takes core and each add-on at commits pinned per
+  environment in [exact-code.json](ops/replatform/exact-code.json), and checks the result against a recorded hash of the
+  code tree. Its images are deployed by digest.
+- **`make build`**, and the `build` workflow, build from moving branches, for local work and CI. That build also
+  includes `local_githubsync`, which the `950003` images leave out.
+
+**Patching:**
+- Base images (PHP and nginx) are pinned by version and digest, so a patch is a one-line change.
+- Dependabot proposes patch updates daily.
+- A daily Trivy scan fails on any critical vulnerability that has a fix.
+
+### Deployment
+
+**The [`deploy-950003`](.github/workflows/deploy-950003.yml) workflow is the only way into a `950003` namespace.**
+- It runs by hand, and a reviewer must approve each run in the namespace's GitHub environment.
+- It deploys images by digest, and every run is fully specified: chart values, profile, hostname and digests.
+- It never runs Moodle's `upgrade.php`. It refuses to deploy unless the database's Moodle version matches the image's
+  code.
+- Profiles set the site's state: from a fenced site with no writers, through a reviewer-only site with outbound off,
+  to a live one.
+
+The chart is [chart/psa-moodle](chart/psa-moodle/). Each environment's settings are
+`values.yaml` plus `values-950003-<env>.yaml`. Settings that must stay out of git are passed at deploy time from
+the GitHub environment: allowed addresses, alert recipients and reviewer accounts.
+
+## Documentation
+
+**Operating the site:**
+- [Runbook for the `950003` environments](docs/replatform-950003-runbook.md). The authoritative procedures:
+  - the safety rules;
+  - backups and recovery sets;
+  - cutovers and returns;
+  - the decision log.
+- [Local development](docs/local-development.md): build and run the stack under Podman.
+
+**How it was built** (earlier guides; some commands are proof-of-concept settings, so check against the current chart):
+- [Images and registry](docs/phase2-images.md)
+- [First OpenShift deploy](docs/phase3-deploy.md)
+- [Operational hardening](docs/phase4-hardening.md)
+- [CI/CD](docs/phase5-cicd.md)
+- [Backups and restore rehearsal](docs/phase6-backups.md)
+- [BC Gov platform alignment review](docs/bcgov-alignment-review.md)
+
+**The previous deployment** (`bcgov/moodle-nginx`), and moving off it:
+- [Comparison with the previous deployment](docs/legacy-comparison.md)
+- [Discovery findings](docs/replatform-950003-phase0-findings.md)
+- The runbook's independent reviews (`docs/replatform-950003-*review.md`)
+- The rehearsal records:
+  - [Pass B window 1](docs/passb-window-1.md);
+  - [Pass B run 2](docs/passb-run-2.md);
+  - [the week's plan](docs/plan-week-2026-11-30.md).
+
+**Capacity:**
+- [Prod's temporary quota request](docs/quota-request-950003-prod-temporary.md)
+- Earlier planning for a separate project set:
+  - [quota request](docs/quota-request.md);
+  - [evidence](docs/quota-evidence.md);
+  - [proof-of-concept request](docs/poc-quota-request.md).
+
+## Repository layout
 
 | Location | Contents |
 |---|---|
-| [Makefile](Makefile) and [compose.yaml](compose.yaml) | Local build and development commands |
-| `Containerfile.*` | PHP, web, cron, operations, and runtime-patch image builds |
-| [config/](config/) | Moodle, nginx, PHP, and Valkey configuration |
-| [chart/psa-moodle/](chart/psa-moodle/) | Helm templates and default, dev, test, and PoC values |
-| [.github/workflows/](.github/workflows/) | Build, lint, deploy, and scheduled rebuild workflows |
-| [scripts/ops/](scripts/ops/) | Backup integrity, restore rehearsal, snapshot, and alert scripts |
-| [docs/](docs/) | Planning documents, reviews, and operational runbooks |
-
-Start with the [quota request](docs/quota-request.md) for the new project set.
-For implementation details, see the [image build guide](docs/phase2-images.md),
-[Helm deployment guide](docs/phase3-deploy.md),
-[hardening notes](docs/phase4-hardening.md),
-[CI/CD guide](docs/phase5-cicd.md), and
-[backup tooling guide](docs/phase6-backups.md). These guides record earlier
-implementation work and may retain PoC settings; check the current chart and
-new project plan before applying their commands.
-
-The original architecture and incident assessments are separate background
-working documents, not dependencies of this repository. This README summarizes
-the design rationale and links only to documentation and source files included
-in the checkout.
+| `Containerfile.*` | The php, web, cron and ops images, and the runtime-only patch build |
+| [config/](config/) | Moodle, nginx, PHP and Valkey configuration |
+| [chart/psa-moodle/](chart/psa-moodle/) | The Helm chart and each environment's values |
+| [.github/workflows/](.github/workflows/) | Lint, builds, the image scan and deployment |
+| [scripts/ops/](scripts/ops/) | The backup, integrity, restore and alert scripts the chart's jobs run |
+| [ops/replatform/](ops/replatform/) | The runbook's tools: data conversion, cutover, return, fixtures and their tests |
+| [Makefile](Makefile), [compose.yaml](compose.yaml) | The local stack ([Local development](docs/local-development.md)) |
+| [docs/](docs/) | The runbook, guides, reviews and records |
