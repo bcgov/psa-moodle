@@ -932,6 +932,149 @@ approved by the owner).**
     at 02:30 Pacific;
   - no profile combines outbound off with the nightly backup, so any deploy to dev before then suspends it again.
 
+**Soak night 1 (2026-12-02, 09:30Z):**
+- **The local time:** 02:30 in BC is 09:30Z. BC is now on UTC−7 all year, and the time-zone data in the images, the
+  Kubernetes scheduler and the Mac agree.
+- **The nightly moodledata backup** published its set:
+  - this was the copy's first set, so it was a full one;
+  - the pause was 94 s, a 9 s drain and an 84 s capture, against limits of 300 s each;
+  - 7,576 files were captured; the other 9 are the known gaps;
+  - the database gate passed.
+- **The rest of the night:**
+  - the 03:30Z integrity check passed;
+  - nothing restarted, the fixture included.
+- **Night 2** is 3 December at 09:30Z.
+
+**Found: times shown an hour behind, on both stacks.**
+- PHP 8.3.37's own time-zone database (2026.1) still puts America/Vancouver at −08:00 in December.
+- Moodle's site time zone is America/Vancouver, and 1,205 users use the site default.
+- So both stacks show BC times an hour behind, and legacy test's runtime, seen in the fixture, does the same. It isn't
+  a migration difference.
+- Proposed fix, for the owner to decide: the PECL `timezonedb` extension in the php and cron images, in a build after
+  test's window.
+
+**Set B step 5: the full return into the fixture (2026-12-02, 20:29Z to 23:23Z; each block approved by the owner).**
+§14 ran with `LEGACY_TARGET=fixture-test`, so the fixture stood in for test's legacy:
+- its frozen database `moodle_fx_test`;
+- its own pods;
+- the return database `moodle_fx_test_bailout`, on legacy dev's Galera.
+
+The owner agreed five blocks and both go/no-gos beforehand. The latest abort was 06:00Z, so that the copy would be back in
+its normal state before the 02:30 soak run.
+- **Block A, the fixture made like test at the cutover (20:29Z to 20:40Z):**
+  - **E7 on the fixture.** Its plugin code and rows were saved first.
+    - `uninstall_plugins.php` and `upgrade.php` both succeeded.
+    - The only settings that changed were in E7's allowlist, plus githubsync's own 3 rows, which were removed.
+    - Cron ran clean afterwards.
+    - The fixture's recovery package predates E7, so a rebuild is now the package plus E7's commands.
+  - **Frozen like a cutover:**
+    - the open state was captured (`passc-test-precutover`);
+    - then maintenance was turned on, the fixture drained, and cron set to 0;
+    - `verify-legacy-fenced` said FENCED;
+    - none of the 5 nodes had a fixture connection;
+    - `legacy-unchanged.sh` passed.
+  - **§14.0:**
+    - the `passc-test-prereturn` capture;
+    - 710 tables unchanged for 5 minutes, then the official frozen checksums recorded;
+    - every Galera node had at least 2.0 GiB free, against the 107 MiB frozen database;
+    - `reverse-precheck` found no collisions in 79 unique indexes;
+    - `return-guard.sh new` opened the return.
+- **Block B, the copy fenced (22:14Z to 22:20Z):**
+  - **The fence:** `deploy-950003` with `fenced` (run 46982908059, the gate approved by the owner) took 4 minutes, and
+    `verify-fenced` passed again locally.
+  - **Quiescence:** `quiescence-pg.sql` was run twice, a minute apart. It found no unexpected session, and the row
+    counters didn't move.
+  - **ELM end-mark (DR06):** the copy's last psaelmsync log, its last run and its latest course completion equal the
+    frozen fixture's. So nothing was left for ELM to reconcile.
+- **Block C, the data converted, imported and checked (22:27Z to 22:34Z, 6 minutes):**
+  - **Dump:** `pg_dump` of the fenced copy took 6 s (11 MiB).
+  - **Conversion:** the reverse `tool_dbtransfer` took 44 s.
+    - Its 511 tables and 305,744 rows equal the copy's. That's 2,779 rows more than at the load, added by the copy's
+      use since then.
+    - `compare-local.sh test reverse` differs only in `log_display` (R1).
+  - **The return dump** (10 MiB):
+    - `bailout-dump-check` ACCEPTED it: 511 tables, 0 problems;
+    - `reverse-version-check` against the fixture's code: every version matches. Core is `2024100711.03`, with 454
+      plugins (E7 removed one).
+  - **`bailout-import.sh`:**
+    - 52 s, the load itself 29 s;
+    - the per-table checksums equal the local source's for all 511 tables.
+  - **Files:** 345 had arrived since test's dump (71 MiB).
+    - The return-files Job added them in 72 s.
+    - `check-filedir.sh` found 7,576 intact and the 9 known gaps, with nothing wrong.
+  - **The frozen `moodle_fx_test`** still matched its record.
+- **Go/no-go 1, then block D, the switch and its checks (22:43Z to 22:59Z):**
+  - **The switch:** `bailout-switch.sh --apply` took 50 s. php and the cron probe both use `moodle_fx_test_bailout`.
+  - **Cleanup:**
+    - sessions were cleared (21 to 0);
+    - caches were purged;
+    - `upgrade.php --is-pending` found nothing pending;
+    - web maintenance replaced CLI maintenance, as in §14.7.
+  - **A temporary Route** to the fixture used the copy Route's reviewer allowlist.
+    - The fixture's `config.php` builds `wwwroot` from the request's host, so a dev hostname works.
+    - Test's real hostname must never be used in dev.
+  - **The owner signed in through it as `admin`:**
+    - no upgrade was pending;
+    - course 98 (restored on the copy in step 4) and one of its files displayed;
+    - a calendar event the owner created got id 956, above the 954 before the switch. Galera's
+      `auto_increment_increment` is 5, so ids skip.
+  - **SSO couldn't be checked,** as on the copy: it is registered only for test's hostnames (§14.7 checks it in
+    test's window).
+- **Go/no-go 2, the recovery set and the commit (23:02Z to 23:19Z):**
+  - **The recovery dump** of `moodle_fx_test_bailout` took 5 s (10 MiB). It was verified by content: loaded into a
+    fresh local MariaDB, its per-table checksums equal Galera's for all 511 tables.
+  - **Its files,** by `offsite-copy.sh` from the fixture's php pod, took 925 s. All 7,578 files in 139 chunks were
+    extracted, and every SHA-1 is right.
+  - **The commit:**
+    - `return-guard.sh commit` tagged `moodle_fx_test_bailout` live;
+    - `state-restore.sh` from `passc-test-precutover` brought back the fixture's cron;
+    - the temporary Route was deleted;
+    - `legacy-unchanged.sh` passed.
+- **Block E, the copy back to normal (23:20Z to 23:22Z):**
+  - `precommit` (run 46993629402) ran. The owner had said to approve this gate without them, and it was approved
+    through the API.
+  - Then the nightly backup was unsuspended by hand again, ahead of night 2.
+- **ELM after 4.5 minutes of the fixture's cron (23:23Z):**
+  - psaelmsync's two tasks ran and recorded nothing;
+  - nothing was queued to send;
+  - the end-mark is unchanged.
+- **3 of the fixture's 102 tasks failed, none because of the return:**
+  - Two need outbound access, which the fixture's egress policy blocks.
+  - `file_temp_cleanup_task` fails after any pod start, because legacy's `backuptempdir` is in the pod's `/tmp`. The
+    fixture failed the same way on 1 December, before the return.
+
+**Timings:**
+- **68 minutes in all** from fencing the copy to its return (22:14Z to 23:22Z), including approvals and the owner's
+  checks.
+- **About 33 minutes of that was machine time:**
+  - the fence 4, with its gate;
+  - the checks 1;
+  - the data return, from the dump to the verified files, 6;
+  - the switch to web maintenance 2.5;
+  - the recovery set 16, its files 15.5;
+  - the commit and restore 0.5;
+  - the copy back 2.
+- **For test's window:** this was test's own data, so these machine times stand for a return during test's bail-out
+  window. The recovery set's file copy is the longest step.
+
+**Storage:**
+- **`moodle_fx_test_bailout`** is 96 MiB, beside the frozen 107 MiB.
+- **Galera:** with their binlogs, the nodes each used about 300 MiB.
+  - Nodes 0, 1 and 3 went from 2.0 to 1.7 GiB free.
+  - Nodes 2 and 4 now have 4.2 and 4.1 GiB.
+- **The fixture's data volume** gained 71 MiB and has 2.2 GiB free.
+- **Before prod's Pass C:** prod's fixture and return land on the same nodes. `fixture.sh check` measures the room, and
+  the wider binlog purge is the owner's option.
+
+**Found in step 5:**
+- **A failed record left an empty file.** `frozen-checksums.sh record` against a local MariaDB needs
+  `RP_LOCAL_PASS_FILE`.
+  - Without it, the record stopped with an error but left an empty file.
+  - The compare then reported all 511 tables as different. That failed closed.
+  - Re-run with the variable, it matched (§14.3 now says so).
+  - Follow-up: write the record atomically, and have `compare` refuse an empty one.
+- **`return-guard.sh status`** needs `TARGET`, like its other commands.
+
 **Dev's binlogs:** the purge and the corrected expiry are in §9 "Isolated legacy fixture". The S16 gate, run again
 before the build, is clear for test → dev.
 
@@ -2763,14 +2906,14 @@ PHP or Galera down, and backup-pause or cache faults.
 | Exercise | Status | Evidence | Needed before |
 |---|---|---|---|
 | Forward cutover to CP3, the commit point, live use | Done | Pass B window 1 and run 2 (2026-11-26/27) | test |
-| An ordinary full return to legacy | Done with v1.5's tools | Run 2. Since then V1501, V1503 and V1504 rewrote its paths. They are re-proved locally (219 checks) and on Galera (drill 4). The whole path runs again in Pass C's return into the fixture | test |
+| An ordinary full return to legacy | Passed with v1.6's tools | Run 2, on v1.5's tools. V1501, V1503 and V1504 then rewrote its paths. They were re-proved locally (219 checks) and on Galera (drill 4). The whole path then passed in Pass C's return into test's fixture (2026-12-02, §0.14) | test |
 | CP1 rollback | Passed | Set A drill 1, 2026-11-30 | test |
 | CP2 no-go with new php at 0, Postgres shut down and a failed Helm rollout, then the rollback | Passed: legacy open 19 s after the rollback | Set A drills 2 and 3 | test |
 | An import interrupted halfway, recovered with `--abort` | Passed | Set A drill 4, 2026-12-01. Interrupted at 250 of 511 tables; the guarded drop replicated to all 5 nodes; frozen `moodle` matched 511 of 511 tables | test |
 | Out-of-scope SQL denied to the import account | Passed: 16 of 16 as expected, 14 of them refusals | Set A drill 5 | test |
 | Pass B's copy discarded | Done: 17 GiB freed | Set A step 6 | n/a |
-| Pass C for test: fixture, full return, S12 restore, largest `.mbz`, timings | Not run | | test |
-| Two soak nights (K1) | Not run | Pass C's first two 02:30 pauses | test |
+| Pass C for test: fixture, full return, S12 restore, largest `.mbz`, timings | Under way: the fixture, the timings, the largest `.mbz` and the full return passed; the S12 restore isn't run yet | Set B steps 1 to 5, 2026-12-01 and 02 (§0.14) | test |
+| Two soak nights (K1) | Night 1 of 2 passed | Pass C's first two 02:30 pauses. Night 1, 2026-12-02: a 94 s pause and the set published (§0.14) | test |
 | Abandoned-return scenarios (V504, V601–V605): legacy PHP down, Galera unreachable, a long request, ELM | Not run | | prod |
 | Backup-pause edge cases (V801–V804), rotation and capacity | Not run | | prod |
 | Valkey and session faults under traffic (V1301, V1304, V1506) | Not run | | prod |
@@ -3055,9 +3198,10 @@ business days for test, 5 for prod.
    It then creates `moodle_bailout`, tagged with this attempt in its `COMMENT`, and the `moodle_bailout_import` account,
    which has privileges on `moodle_bailout.*` only. The first import binds the return to its dump.
 2. It loads the dump through that account, sets the tag to `loaded` and drops the account.
-3. Compare with the local MariaDB: `TARGET=local:<container> DB=moodle_bailout frozen-checksums.sh record`, then the same
-   `compare` on Galera. Both are MariaDB 10.6.20, so `CHECKSUM TABLE ... EXTENDED` agrees table by table (Pass B run 2:
-   511 of 511).
+3. Compare with the local MariaDB: `TARGET=local:<container> RP_LOCAL_PASS_FILE=<its root password file>
+   DB=moodle_bailout frozen-checksums.sh record`, then the same `compare` on Galera. Both are MariaDB 10.6.20, so
+   `CHECKSUM TABLE ... EXTENDED` agrees table by table (Pass B run 2 and Pass C for test: 511 of 511). Check that the
+   record says 511 tables before comparing: without the password file it stops and leaves an empty record.
 
 **If anything fails:** `RETURN_ID=<id> bailout-import.sh --abort`. It drops `moodle_bailout` only when the guard proves
 the database is this attempt's, was never handed over, and nothing uses it. It never decides from the name, maintenance
