@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>950003 replatform walkthrough</title>
+<style>
+/* VOICE   work: an engineer's walkthrough of a cutover runbook, dense and exact
+   IDEA    an architect's site plan: three namespace lanes on one grid, the old building in concrete, the new one in ink
+   PICTURE every legacy and new component in dev, test and prod, with data moving through the owner's laptop between them
+   COLOUR  white ground, black ink, concrete grey for legacy, solid ink for psa-moodle, safety yellow only for what changes in this step
+   TYPE    Hanken Grotesk where installed, else the system sans; identifiers in the system mono
+   LAYOUT  title and three dates; timeline scrubber; sticky step bar; full-width plan; details and the step index; phones scroll the plan sideways */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#191918);--ink:light-dark(#141413,#ecebe6);--muted:light-dark(#62615b,#a09f98);--concrete:light-dark(#d8d8d4,#3c3c39);--lane:light-dark(#f4f4f1,#222220);--lanef:light-dark(#e8e8e2,#2c2c29);--rule:light-dark(#cfcfc9,#3b3b38);--yel:#ffe600;--onyel:#141413;--sans:"Hanken Grotesk","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:150px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);overflow-x:clip}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1360px;margin:0 auto}
+h1{font-size:clamp(32px,4vw,46px);line-height:1.05;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h2{font-size:24px;line-height:1.15;letter-spacing:-.01em;margin:0}
+h3{font-size:15px;margin:0 0 6px}
+p{margin:0}
+code{font-family:var(--mono);font-size:.92em;overflow-wrap:anywhere}
+.top .wrap{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px 40px;align-items:end}
+.lede{max-width:62ch;color:var(--ink)}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0;border-top:2px solid var(--ink)}
+.figs div{padding:10px 14px 0 0}
+.figs dt{font-size:14px;color:var(--muted)}
+.figs dd{margin:0;font-size:clamp(20px,2.2vw,26px);font-weight:750;line-height:1.15;white-space:nowrap}
+.figs span{display:block;font-size:14px;color:var(--muted);margin-top:4px}
+.figs .now dd{background:var(--yel);color:var(--onyel);display:inline;padding:0 4px}
+.tl{padding-top:0;padding-bottom:6px}
+.fig{position:relative;height:196px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.key{font-size:14px;color:var(--muted);margin-top:2px}
+.bar{background:var(--bg);border-block:1px solid var(--rule);padding:12px max(4vw,16px)}
+.bar .wrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 22px;align-items:start}
+.ctl{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;color:inherit}
+.b{min-height:44px;min-width:44px;padding:0 14px;border:1.5px solid var(--ink);border-radius:8px;background:var(--bg);font-weight:650;cursor:pointer}
+.b:hover{background:var(--lane)}
+.b.pri{background:var(--ink);color:var(--bg);min-width:92px}
+.b:disabled{opacity:.35;cursor:default}
+button:focus-visible{outline:3px solid var(--yel);outline-offset:2px;box-shadow:0 0 0 5px var(--ink)}
+.meta{font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.chip{display:inline-block;font-size:13px;font-weight:700;padding:1px 8px;border-radius:99px;white-space:nowrap}
+.s-done{background:var(--concrete);color:var(--ink)}
+.s-today{background:var(--yel);color:var(--onyel)}
+.s-plan{border:1.5px dashed var(--ink);color:var(--ink);padding:0 7px}
+#t{font-size:clamp(20px,2vw,24px);line-height:1.2;margin:2px 0 4px}
+#s{max-width:110ch}
+.dia{padding:10px max(1.5vw,8px) 4px}
+.scroll{overflow-x:auto}
+#dg{display:block;width:100%;min-width:1040px;height:auto;margin:0 auto;max-width:1500px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;color:var(--muted);padding:10px max(2.5vw,8px) 0;max-width:1500px;margin:0 auto}
+.legend span{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.legend svg{width:34px;height:20px;flex:none}
+.det .wrap{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:28px 48px}
+.det ul{margin:0;padding-left:20px}
+.det li{margin:0 0 8px}
+.det .side>div{border-top:2px solid var(--ink);padding-top:8px;margin-bottom:18px}
+.idx ol{list-style:none;margin:14px 0 0;padding:0;columns:2 440px;column-gap:40px}
+.idx li{break-inside:avoid}
+.idx button{display:grid;grid-template-columns:2.2em 8.6em minmax(0,1fr) auto;gap:10px;align-items:baseline;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--rule);padding:9px 6px;cursor:pointer;min-height:44px}
+.idx button:hover{background:var(--lane)}
+.idx button.cur{background:var(--yel);color:var(--onyel)}
+.idx .n{font-variant-numeric:tabular-nums;color:inherit;opacity:.7}
+.idx .d{font-size:14px;white-space:nowrap}
+.foot{font-size:14px;color:var(--muted);border-top:1px solid var(--rule)}
+#dg text{font-family:var(--sans)}
+.lane{fill:var(--lane);transition:fill .4s}
+.lane.f{fill:var(--lanef)}
+.hdr{font-size:15px;font-weight:750;fill:var(--ink)}
+.nm{font-size:20px;font-weight:800;fill:var(--ink)}
+.role{font-size:14px;fill:var(--muted)}
+.st{font-size:14px;font-weight:700;fill:var(--ink)}
+.cmp{transition:opacity .45s ease}
+.cmp:not(.on){opacity:0}
+.leg .box{fill:var(--concrete);stroke:var(--ink);stroke-width:1}
+.new .box{fill:var(--ink);stroke:var(--ink);stroke-width:1}
+.lb{font-size:16px;font-weight:750;fill:var(--ink)}
+.nt{font-size:14px;fill:var(--ink)}
+.lb.s{font-size:15px}
+.nt.s{font-size:13px}
+.new .lb,.new .nt{fill:var(--bg)}
+.m-zero .box,.m-fenced .box{fill:var(--bg);stroke:var(--muted);stroke-dasharray:5 4;stroke-width:1.5}
+.cmp.m-zero .lb,.cmp.m-zero .nt,.cmp.m-fenced .lb,.cmp.m-fenced .nt{fill:var(--muted)}
+.hatch{opacity:0;pointer-events:none}
+.leg .hatch{fill:url(#hL)}
+.new .hatch{fill:url(#hN)}
+.m-maint .hatch{opacity:1}
+.m-maint.leg .lb,.m-maint.leg .nt{paint-order:stroke;stroke:var(--concrete);stroke-width:5px}
+.m-maint.new .lb,.m-maint.new .nt{paint-order:stroke;stroke:var(--ink);stroke-width:5px}
+.hl{stroke:var(--ink);stroke-opacity:.42;stroke-width:2.2}
+.hn{stroke:var(--bg);stroke-opacity:.5;stroke-width:2.2}
+.hcb{fill:var(--bg)}
+.halo{fill:var(--yel);opacity:0;transition:opacity .35s}
+.chg>.halo{opacity:1}
+.ch rect{fill:var(--bg);stroke:var(--ink);stroke-width:1.2}
+.ch text{font-size:12.5px;font-family:var(--mono);fill:var(--ink)}
+.c-frozen rect{fill:url(#hC)}
+.c-frozen text{paint-order:stroke;stroke:var(--bg);stroke-width:3.5px}
+.c-kept rect{stroke-dasharray:3 3}
+.rt{fill:none;stroke:var(--ink);stroke-width:2.4}
+.rt.lock{stroke-dasharray:7 5}
+.rth{fill:none;stroke:var(--yel);stroke-width:11;stroke-linecap:round;stroke-linejoin:round;opacity:0;transition:opacity .35s}
+.rth.chg{opacity:1}
+.rl{font-size:13px;font-weight:750;fill:var(--ink);paint-order:stroke;stroke:var(--lane);stroke-width:5px}
+.pill{fill:var(--bg);stroke:var(--ink);stroke-width:1.4}
+.arh{fill:var(--ink)}
+.eg{transition:opacity .4s}
+.eg:not(.on){opacity:0}
+.egb{fill:var(--bg);stroke:var(--ink);stroke-width:1.4;stroke-dasharray:5 4}
+.eg.open .egb{fill:var(--ink);stroke-dasharray:none}
+.eg.open .lb,.eg.open .nt{fill:var(--bg)}
+.ban{display:none}
+.eg.shut .ban{display:inline}
+.ban circle,.ban line{fill:none;stroke:var(--ink);stroke-width:2.2}
+.egl{stroke:var(--ink);stroke-width:2}
+.bx{fill:var(--bg);stroke:var(--ink);stroke-width:1.4}
+.lapb{fill:var(--bg);stroke:var(--ink);stroke-width:2.2}
+.muted{fill:var(--muted)}
+.fl0{fill:none;stroke:var(--ink);stroke-opacity:.18;stroke-width:2}
+.fl{fill:none;stroke:var(--ink);stroke-width:4.4;stroke-linecap:round;stroke-dasharray:.1 10;animation:march .9s linear infinite}
+.fln{animation:fadein .5s ease both}
+@keyframes march{to{stroke-dashoffset:-20.1}}
+@keyframes fadein{from{opacity:0}}
+.fll{font-size:14px;font-weight:750;fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:5px}
+#tl text{font-family:var(--sans)}
+.tlax{stroke:var(--ink);stroke-width:1.2}
+.tlt{font-size:13px;fill:var(--muted)}
+.tlp{fill:var(--concrete)}
+.tlpl{font-size:13px;font-weight:700;fill:var(--ink)}
+.tlbo{fill:url(#tH)}
+.tltd{stroke:var(--ink);stroke-width:1.5;stroke-dasharray:4 3}
+.tltdl{font-size:13px;font-weight:750;fill:var(--ink)}
+.dot{stroke:var(--ink);stroke-width:1.5}
+.dot.done{fill:var(--ink)}
+.dot.today{fill:var(--yel)}
+.dot.plan{fill:var(--bg)}
+.dot.cur{stroke-width:3;fill:var(--yel)}
+.hit{fill:transparent;cursor:pointer}
+@media (max-width:900px){.top .wrap,.det .wrap{grid-template-columns:minmax(0,1fr)}}
+@media (min-width:900px){.bar{position:sticky;top:0;z-index:5}}
+@media (max-width:600px){.figs{grid-template-columns:minmax(0,1fr)}.figs div{padding:8px 0;border-bottom:1px solid var(--rule)}.bar .wrap{grid-template-columns:minmax(0,1fr)}.idx button{grid-template-columns:2em minmax(0,1fr) auto}.idx .d{display:none}}
+@media (prefers-reduced-motion:reduce){.fl,.fln{animation:none}.cmp,.halo,.rth,.eg,.lane{transition:none}}
+</style>
+</head>
+<body>
+<header class="band top">
+  <div class="wrap">
+    <div>
+      <h1>950003 replatform, step by step</h1>
+      <p class="lede">How psa-moodle is built up beside moodle-nginx in 950003-dev, -test and -prod: every runbook stage from the read-only discovery on 18 November to decommission. Before each commit point, every step can be undone with no data lost.</p>
+    </div>
+    <dl class="figs">
+      <div class="now"><dt>Now, 3 Dec</dt><dd>Pass C for test</dd><span>last steps in dev; E7 on test and prod tonight</span></div>
+      <div><dt>Test's window</dt><dd>Fri 4 Dec</dd><span>earliest; Mon 7 Dec with a day's buffer</span></div>
+      <div><dt>Prod's window</dt><dd>Thu 10 Dec</dd><span>earliest; Mon 14 Dec with a buffer</span></div>
+    </dl>
+  </div>
+</header>
+
+<section class="band tl" aria-label="Timeline">
+  <div class="wrap">
+    <div class="fig"><svg id="tl" role="group" aria-label="Timeline of the runbook's steps; select a dot to show that step"></svg></div>
+    <p class="key">Filled dots are done, the yellow one is today, hollow dots are planned at their earliest dates. Hatched: bail-out windows. Each stop under the runbook's S10 rule moves the next window by about a day.</p>
+  </div>
+</section>
+
+<div class="bar" id="bar">
+  <div class="wrap">
+    <div class="ctl">
+      <button class="b" id="prev" aria-label="Previous step">&#8592;</button>
+      <button class="b pri" id="play" aria-pressed="false">Play</button>
+      <button class="b" id="next" aria-label="Next step">&#8594;</button>
+      <button class="b" id="today">Today</button>
+    </div>
+    <div aria-live="polite">
+      <div class="meta" id="m"></div>
+      <h2 id="t"></h2>
+      <p id="s"></p>
+    </div>
+  </div>
+</div>
+
+<section class="dia" aria-label="Plan of the three namespaces">
+  <div class="scroll"><svg id="dg" viewBox="0 0 1360 966" role="img" aria-labelledby="t"></svg></div>
+  <div class="legend">
+    <span><svg viewBox="0 0 34 20"><rect x="1" y="2" width="32" height="16" rx="4" fill="var(--concrete)" stroke="var(--ink)"/></svg>moodle-nginx (legacy)</span>
+    <span><svg viewBox="0 0 34 20"><rect x="1" y="2" width="32" height="16" rx="4" fill="var(--ink)"/></svg>psa-moodle (new)</span>
+    <span><svg viewBox="0 0 34 20"><rect x="1" y="2" width="32" height="16" rx="4" fill="var(--concrete)" stroke="var(--ink)"/><rect x="1" y="2" width="32" height="16" rx="4" fill="url(#hL)"/></svg>maintenance or frozen</span>
+    <span><svg viewBox="0 0 34 20"><rect x="1.5" y="2.5" width="31" height="15" rx="4" fill="none" stroke="var(--muted)" stroke-dasharray="5 4" stroke-width="1.5"/></svg>scaled to 0 or fenced</span>
+    <span><svg viewBox="0 0 34 20"><rect x="0" y="0" width="34" height="20" rx="6" fill="var(--yel)"/><rect x="4" y="4" width="26" height="12" rx="3" fill="var(--ink)"/></svg>changed in this step</span>
+    <span><svg viewBox="0 0 34 20"><path d="M2 10H30" stroke="var(--ink)" stroke-width="4" stroke-linecap="round" stroke-dasharray=".1 8"/></svg>data or files moving</span>
+    <span><svg viewBox="0 0 34 20"><path d="M2 10H32" stroke="var(--ink)" stroke-width="2.4" stroke-dasharray="7 5"/></svg>Route, reviewers' addresses only</span>
+  </div>
+</section>
+
+<section class="band det">
+  <div class="wrap">
+    <div>
+      <h3>What happens</h3>
+      <ul id="b"></ul>
+    </div>
+    <div class="side">
+      <div><h3>Way back</h3><p id="back"></p></div>
+      <div><h3>Where</h3><p id="where"></p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band idx">
+  <div class="wrap">
+    <h2>Every step</h2>
+    <ol id="list"></ol>
+  </div>
+</section>
+
+<footer class="band foot">
+  <div class="wrap">
+    <p>Drawn from <code>docs/replatform-950003-runbook.md</code> (draft v1.6) and <code>docs/plan-week-2026-11-30.md</code>, status as of 3 December 2026. Times marked Z are UTC; windows start at 17:00 Pacific. The plan is simplified: one box per workload, replica counts shown where the runbook records them.</p>
+  </div>
+</footer>
+
+<script>
+{
+const ENVS=['dev','test','prod'];
+const W=1360;
+const LANE={dev:{y:36,h:294},test:{y:342,h:230},prod:{y:584,h:230}};
+const UX=8,UW=166,LX=190,NX=778,CW=128,G=10,BH=54,EX=1200,EW=152,BY=860;
+const ROLE={dev:'Nobody: experiments only',test:'Course developers',prod:'Learners'};
+const HOST={dev:['public Route','moodle-950003-dev'],test:['public Route','moodle-950003-test'],prod:['2 public Routes','learning.gww.gov.bc.ca']};
+const LAY={
+  L:{web:[1,1,1,'web'],php:[2,1,1,'php'],cron:[3,1,1,'cron'],redis:[1,2,1,'Redis ×5'],galera:[2,2,2,'Galera ×5'],mon:[1,3,1,'monitor'],backup:[2,3,1,'backups'],data:[3,3,1,'moodledata'],fx:[1,4,3,'Pass C fixture']},
+  N:{web:[1,1,1,'web'],cron:[2,1,1,'cron'],php:[3,1,1,'php'],pg:[1,2,2,'Postgres 15'],valkey:[3,2,1,'Valkey'],data:[1,3,1,'moodledata'],repo:[2,3,1,'pgBackRest'],route:[3,3,1,'temp. Route'],restore:[1,4,3,'S12 restore drill']}
+};
+const row=(e,r)=>LANE[e].y+34+(r-1)*64;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clone=o=>JSON.parse(JSON.stringify(o));
+function rectOf(e,side,key){
+  if(key==='fence')return{x:UX,y:LANE[e].y+176,w:UW,h:44};
+  const [c,r,sp]=LAY[side][key];
+  return{x:(side==='L'?LX:NX)+(c-1)*(CW+G),y:row(e,r),w:sp*CW+(sp-1)*G,h:BH};
+}
+function keysFor(e,side){return Object.keys(LAY[side]).filter(k=>e==='dev'||(k!=='fx'&&k!=='restore')).concat(side==='L'?['fence']:[])}
+
+/* state helpers */
+const on=(note,x)=>Object.assign({on:1,mode:'run',note:note||''},x||{});
+const zero=note=>({on:1,mode:'zero',note});
+const maint=note=>({on:1,mode:'maint',note});
+const fen=note=>({on:1,mode:'fenced',note:note||'fenced: 0 pods'});
+const GONE={on:0};
+const db=(...a)=>({chips:a.map(s=>s.split(':')).map(([n,m])=>[n,m||'live'])});
+const NK=['web','php','cron','pg','valkey','data','repo','route'];
+function stack(e,o){
+  o=o||{};const p=e+'.N.',r={},app=o.app||'run';
+  r[p+'web']=app==='fenced'?fen():on(o.web||'nginx 1.30.8');
+  r[p+'php']=app==='fenced'?fen():app==='maint'?maint('web maintenance'):on(o.php||'PHP-FPM 8.3');
+  r[p+'cron']=app==='fenced'?fen():o.cron==='on'?on('on'):zero('0 until commit');
+  r[p+'pg']=on('Crunchy',Object.assign({label:'Postgres 15 ×'+(o.pg||1)},db(...(o.db||[]))));
+  r[p+'valkey']=on('cache');r[p+'data']=on(o.data||'files');r[p+'repo']=on(o.repo||'backups, WAL');r[p+'route']=on('reviewers only');
+  return r;
+}
+function drop(e){const r={};NK.concat(['restore']).forEach(k=>r[e+'.N.'+k]=GONE);r[e+'.out']='';return r}
+const freeze=e=>({[e+'.L.php']:maint('CLI maintenance'),[e+'.L.cron']:zero('0 (E2)'),[e+'.L.galera']:db('moodle:frozen')});
+const fence=e=>{const r={};['web','php','cron'].forEach(k=>r[e+'.N.'+k]=fen());r[e+'.out']='blocked';return r};
+
+function L0(e){return{
+  web:on(e==='prod'?'nginx ×3':'nginx'),
+  php:e==='test'?maint('web maintenance'):on(e==='prod'?'PHP-FPM ×3':'PHP-FPM'),
+  cron:on('×1'),redis:on('Sentinel, proxy'),
+  galera:on(e==='dev'?'4 of 5 ready':'MariaDB 10.6',db('moodle')),
+  mon:on('pod-health'),backup:on('nightly dump'),
+  data:on({prod:'8.4 GiB',test:'3.4 GiB',dev:'moodle-data'}[e]),
+  fence:e==='dev'?on('maintenance-message'):e==='prod'?zero('at 0 replicas'):GONE,
+  fx:GONE}}
+function base(){
+  const s={gh:{build:'legacy build.yml: deploys legacy',sched:'legacy scheduled-rebuild.yml: weekly',exact:'psa-moodle build-exact: not yet',deploy:'psa-moodle deploy-950003: not yet'}};
+  ENVS.forEach(e=>s[e]={lane:'',route:{to:e==='dev'?'fence':'L',lock:0},out:'',L:L0(e),N:{}});
+  return s;
+}
+
+/* the runbook, as steps */
+const STEPS=[
+{d:'2026-11-17',when:'Before 18 Nov',st:'done',env:['dev','test','prod'],t:'The starting point: moodle-nginx in all three namespaces',
+ s:'Each namespace runs the whole legacy stack: nginx and PHP-FPM, cron, MariaDB Galera on 5 nodes, Redis with Sentinel behind a Go redis-proxy, and a pod-health monitor. No legacy deploy has completed since May 2026.',
+ b:['Prod: learners on learning.gww.gov.bc.ca; Moodle 4.5.11+ (<code>2024100711.04</code>); 719 tables and 5.25 million rows; 8.4 GiB of files, 2.93 GiB of them referenced.','Test: where course developers build courses, so it is treated as production; <code>2024100711.03</code>; in web maintenance since 17 November.','Dev: nobody uses it. It runs 4.5.15, its Routes point at the maintenance page, and Galera read 4 of 5 nodes on 18 November.','In May 2026 a Galera split-brain took eight hours of manual recovery: the failure mode this replatform removes.'],
+ back:'Nothing has changed yet.',ref:'§1, §5',
+ set:{'dev.lane':'idle, fenced off','test.lane':'web maintenance','prod.lane':'live'}},
+{d:'2026-11-18',when:'18 Nov',st:'done',env:['dev','test','prod'],t:'Phase 0: read-only discovery',
+ s:'Inventory, name collisions, NetworkPolicies, quota, Routes, data sizes and settings, all read-only. The only name collision found: the chart\'s Service named php.',
+ b:['Quota: 4 CPU, 32 GiB and 96 GiB per namespace. Dev and test fit the new stack beside legacy; prod needs a temporary increase.','Prod\'s database carries 195 Behat tables, six ad-hoc log copies, one custom trigger and 26 binary-typed columns; <code>tool_dbtransfer</code> must not see the extras.','The same night, prod\'s mojibake was repaired (80,726 values) as its own approved change, giving the post-fix baseline dump.','<code>scheduled-rebuild.yml</code>, the weekly legacy dev deploy, disabled.'],
+ back:'Read-only; the workflow re-enables with <code>gh workflow enable</code>.',ref:'§5, §7',
+ set:{'gh.sched':'legacy scheduled-rebuild.yml: disabled'},
+ fl:[['prod.L.galera','lap','verified baselines'],['test.L.galera','lap','']]},
+{d:'2026-11-25',when:'19 – 26 Nov',st:'done',env:[],t:'Phase 1: the new stack and its tools, proven on the laptop',
+ s:'The chart, images and migration tooling are changed for 950003 and rehearsed locally. A full round trip, MariaDB to Postgres and back, changes no data.',
+ b:['Prod\'s copy: forward conversion 607 s, reverse 425 s; 511 tables and 5,146,273 rows identical both ways, except the rebuilt <code>log_display</code>.','Chart: no name or selector can touch legacy; cron off and a fail-closed outbound guard until the commit point; nothing upgrades Moodle automatically.','Images: each environment\'s exact legacy Moodle code (<code>build-exact</code>), PHP 8.3.37 and nginx 1.30.8, every image by digest.','Owner decisions: replatform inside 950003 (17 Nov); keep legacy running beside the new stack on one temporary prod quota (D1); after the commit point, going back is a second migration within a 3- or 5-day bail-out window (D2); a return switches legacy to a verified <code>moodle_bailout</code> (D3). Test\'s health monitor set to manual mode (Q18).'],
+ back:'Nothing on any cluster to undo.',ref:'§8, §16',lap:'round trip: no data changed',
+ set:{'test.L.mon':{note:'manual mode'},'gh.exact':'psa-moodle build-exact: exact images'}},
+{d:'2026-11-26',when:'26 Nov',st:'done',env:['dev'],t:'Dev groundwork: legacy dev repaired and proven restartable',
+ s:'Owner-approved changes in 950003-dev only: legacy\'s missing redis-proxy Service restored, two unmounted 2021 PVCs deleted (6 GiB), a deploy account, and the recovery-package restart proof.',
+ b:['The recovery package (images by digest, the code volume, configuration, Secrets, exact manifests) starts fresh legacy pods without the broken legacy pipeline (S8).','E4 pauses automation before coexistence: legacy <code>build.yml</code>, the health monitor, and psa-moodle\'s own deploys, which wait for the owner at a GitHub gate.','Galera read 5 of 5, Primary and Synced, on 25 November.'],
+ back:'Re-enable the workflow; scale the monitor back to 1.',ref:'§3 E4, §9 2.0',
+ set:{'dev.L.redis':{note:'proxy Service fixed'},'dev.L.mon':zero('0 (E4)'),'dev.L.galera':{note:'5 of 5 Synced'},'gh.deploy':'psa-moodle deploy-950003: owner\'s gate','dev.lane':'rehearsals'}},
+{d:'2026-11-26',when:'26 Nov',st:'done',env:['dev'],t:'Pass A: an empty psa-moodle beside legacy dev',
+ s:'psa-moodle installed under its own names next to legacy dev: an empty site, outbound blocked, reachable only from reviewers\' addresses. Legacy dev matched its capture before and after.',
+ b:['Added +951m CPU, +3,072 MiB memory and +9 GiB storage in requests: the numbers behind prod\'s quota request.','Exercised: a pgBackRest backup, a paired restore drill onto empty storage (passed), pod kills (every component recovered by itself), alert emails, the writer fence and the full shutdown.','Installed on the fifth attempt; each earlier attempt found a defect, fixed before the next.'],
+ back:'<code>helm uninstall</code>, then delete the kept PVCs and Secrets. Rehearsed: legacy dev matched its capture after each undo.',ref:'§9 Pass A',
+ set:Object.assign(stack('dev',{php:'empty site',cron:'on',db:['moodle']}),{'dev.N.restore':on('paired restore onto empty storage: passed'),'dev.out':'blocked'})},
+{d:'2026-11-26',when:'26 Nov, 20:33Z',st:'done',env:['dev'],t:'Pass B window 1: legacy dev frozen, copied and switched (to CP3)',
+ s:'The cutover rehearsed on legacy dev\'s own data: legacy frozen, its database dumped and converted on the laptop, loaded into the new stack, and the public Route moved to it for reviewers only.',
+ b:['Freeze: CLI maintenance (503 for everyone), drain, cron to 0, Galera quiet for 5 minutes; the final dump equalled the frozen database, 713 of 713 tables.','CP1, is the data correct: 511 tables and 1,055,722 rows identical after conversion. CP2, does the site work for admins: <code>pg_restore</code> 9 s, every check passed.','CP3: the public hostname served the new stack to the owner, refused a phone on cellular, and SSO signed in. GO on the evidence, no-go by plan.','First the Q17 repair: legacy dev\'s Route moved from the maintenance page back to its own web.'],
+ back:'At every checkpoint before the commit point: §13.4, no data lost.',ref:'§13.1–13.2, passb-window-1.md',lap:'dev: converted in 204 s',
+ set:Object.assign(stack('dev',{app:'maint',db:['moodle']}),freeze('dev'),{'dev.N.restore':GONE,'dev.route':{to:'N',lock:1},'dev.out':'sso'}),
+ fl:[['dev.L.galera','lap','final dump'],['lap','dev.N.pg','pg_restore'],['dev.L.data','dev.N.data','6,120 files']]},
+{d:'2026-11-26',when:'26 Nov, 21:45Z',st:'done',env:['dev'],t:'CP3 rollback, in 2 minutes',
+ s:'Rolled back on purpose: the new stack fenced (writers at 0, Postgres kept), the Route restored from its saved YAML, and legacy dev back exactly as captured, serving its own login page.',
+ b:['Writer fence, 10 s: no hostname reached the new stack. Legacy\'s Redis, Sentinel, proxy, php and web had kept running throughout (D1), so nothing started cold.','<code>state-restore.sh</code>, 7 s: maintenance, cron and Routes back to the <code>precutover</code> capture.','Defects found in the window were fixed, each in its own commit, before run 2.'],
+ back:'This is the way back.',ref:'§13.4',
+ set:Object.assign(fence('dev'),{'dev.L.php':on('PHP-FPM'),'dev.L.cron':on('×1'),'dev.L.galera':db('moodle'),'dev.route':{to:'L',lock:0}})},
+{d:'2026-11-26',when:'26 Nov, 23:57Z',st:'done',env:['dev'],t:'Pass B run 2: through the commit point',
+ s:'Forward again, this time past CP3: outbound and cron switched on, the Route opened, and the new dev site used live. From this moment going back is a second migration.',
+ b:['The commit point is the first action that can reach the outside world. It was written in the window log before it ran, with the ELM baseline.','In dev, ELM completions went to a mock endpoint and every email to the owner.','The live site then took new writes, so the return had real work to carry back.'],
+ back:'After the commit point: a planned return (§14), with its own window, checks and commit point.',ref:'§13.3, passb-run-2.md',lap:'dev: converted again',
+ set:Object.assign(stack('dev',{cron:'on',php:'live',db:['moodle']}),freeze('dev'),{'dev.route':{to:'N',lock:0},'dev.out':'mock'}),
+ fl:[['dev.L.galera','lap','final dump'],['lap','dev.N.pg','pg_restore']]},
+{d:'2026-11-27',when:'27 Nov, 01:37Z',st:'done',env:['dev'],t:'Pass B run 2: the return, a second migration',
+ s:'Everything written on the new site went back to legacy dev: the new stack fenced, its database converted back to MariaDB, imported as moodle_bailout beside the untouched frozen moodle, new files added, and legacy switched to it.',
+ b:['The frozen <code>moodle</code> database is never written, so a failed return can\'t strand anyone.','The handover grants the application account <code>moodle_bailout</code> and sets <code>DB_NAME</code> on php and cron, each proven by a probe; the legacy backup is retargeted.','Legacy dev reopened on <code>moodle_bailout</code> by its own approval. The run\'s findings became runbook v1.5.'],
+ back:'Before legacy reopens, a return can be abandoned with nothing lost; once it reopens, legacy is the live site.',ref:'§14',lap:'reverse conversion',
+ set:Object.assign(fence('dev'),{'dev.L.php':on('DB_NAME=bailout'),'dev.L.cron':on('×1'),'dev.L.galera':db('moodle:frozen','moodle_bailout'),'dev.route':{to:'L',lock:0}}),
+ fl:[['dev.N.pg','lap','pg_dump'],['lap','dev.L.galera','into moodle_bailout'],['dev.N.data','dev.L.data','new files, add-only']]},
+{d:'2026-11-30',when:'30 Nov',st:'done',env:['dev','test','prod'],t:'Reset: legacy dev back on moodle, E7 rehearsed, exact builds',
+ s:'Legacy dev returned to a database named moodle, so the return tools can treat moodle_bailout as disposable again. E7, uninstalling the unused GitHub sync plugin, rehearsed with its rollback. Exact images built for all three environments.',
+ b:['<code>moodle_bailout</code>\'s tables renamed into <code>moodle</code> (514 of 514 checksums matched); the old frozen copy kept as <code>moodle_passb2_frozen</code>.','E7 in legacy dev: uninstall, roll back, uninstall again. <code>local_githubsync</code> is gone from code and data, as it will be in test and prod.','Test: a deploy account and a GitHub environment with the owner as required reviewer; no workload yet.','Prod\'s temporary quota approved: 4 → 7 cores and 96 → 144 GiB, until decommission.'],
+ back:'Each was its own approved change with a written undo.',ref:'§9 2.0, week plan S0 and T0',
+ set:{'dev.L.php':on('githubsync gone'),'dev.L.galera':db('moodle'),'gh.exact':'psa-moodle build-exact: dev, test, prod','prod.lane':'quota 7 cores, 144 GiB'}},
+{d:'2026-11-30',when:'30 Nov – 1 Dec',st:'done',env:['dev'],t:'Set A: the failure drills that protect test\'s window',
+ s:'Five drills on legacy dev, all passed: the rollbacks work even when the new stack is broken, and an interrupted import can\'t touch the frozen database.',
+ b:['CP1 no-go and rollback: legacy exactly as captured.','CP2 no-go with the new php at 0, Postgres shut down and a failed Helm rollout: legacy open 19 s after the rollback.','An import interrupted at 250 of 511 tables and aborted by the guard: the frozen <code>moodle</code> matched 511 of 511 tables.','16 out-of-scope statements tried as the import account, every result as expected, 14 of them refusals. Then Pass B\'s copy discarded, freeing 17 GiB.'],
+ back:'Every drill ends in the recorded state.',ref:'§9 evidence matrix',
+ set:Object.assign(drop('dev'),{'dev.lane':'drills'}),
+ fl:[['lap','dev.L.galera','import cut at 250 tables']]},
+{d:'2026-11-30',when:'30 Nov',st:'done',env:['test'],t:'Test prepared: fence page, recovery package, verified backup',
+ s:'Test\'s own static fence page provisioned, its legacy recovery package built read-only, and a recent backup verified by content. The S16 check found nobody with dev access who lacks test access.',
+ b:['The fence page lets every Route be pointed away from both stacks without either application running (S13).','The recovery package (1.3 GB) holds legacy test\'s images by digest, code, configuration and manifests; Pass C proves it by building a fixture from it alone.','"Verified" means our own set, checked by content: footer, table list, a local load matching the source. Legacy\'s weekend backups were found incomplete.'],
+ back:'The fence page is additive; nothing else on test changed.',ref:'§3 S6, S8, S13, S16',
+ set:{'test.L.fence':on('maintenance-message')},
+ fl:[['test.L.galera','lap','backup, package']]},
+{d:'2026-12-01',when:'1 Dec',st:'done',env:['dev','test'],t:'Pass C for test: its data and a fixture of its legacy in dev',
+ s:'Test\'s dump and files copied read-only to the laptop, then a fixture of test\'s legacy built in dev from its recovery package: its own database on dev\'s Galera, its own pods, no public Route.',
+ b:['Dump in 3 s: 72 MiB, 713 tables, the same as live. Files: 7,233 in 133 checked chunks, every SHA-1 right, in 15 minutes.','Fixture: <code>moodle_fx_test</code> loaded in 31 s on all 5 nodes; php, web and cron from the package alone, then one of each replaced: the restart proof.','Legacy dev proven unchanged after the build and again after the pod replacement.'],
+ back:'<code>fixture.sh delete --apply</code> removes the fixture by its label; legacy dev\'s own database is never touched.',ref:'§9 Pass C, §0.14',lap:'test: dump and files',
+ set:{'dev.L.fx':on('fx-test: php, web, cron, data from test\'s package'),'dev.L.galera':db('moodle','fx_test'),'dev.lane':'Pass C: test','test.lane':'read-only copy'},
+ fl:[['test.L.galera','lap','dump, files'],['lap','dev.L.fx','fixture build']]},
+{d:'2026-12-01',when:'1 Dec, 18:24Z',st:'done',env:['dev'],t:'Test\'s data converted and loaded into dev, on test\'s build',
+ s:'Test\'s database converted on the laptop with test\'s own code in 89 s and loaded into the new dev stack running test\'s exact image: outbound blocked, web maintenance, reviewers only.',
+ b:['511 tables and 302,965 rows identical to the source; every version matched (core <code>2024100711.03</code>, 455 plugins).','Files copied from the fixture\'s volume, read-only: 7,232 intact, the 9 known gaps exactly.','<code>precommit</code>: guard values right, caches on Valkey, sessions cleared, the search index rebuilt, the encryption canary decrypting with test\'s key.'],
+ back:'Uninstall the release and delete its PVCs; the fixture and legacy dev are untouched.',ref:'§13.2, §0.14',lap:'test: 89 s, 511 tables',
+ set:Object.assign(stack('dev',{app:'maint',db:['moodle']}),{'dev.out':'blocked'}),
+ fl:[['lap','dev.N.pg','pg_restore'],['dev.L.fx','dev.N.data','files, read-only']]},
+{d:'2026-12-02',when:'2 Dec, 02:09Z',st:'done',env:['dev'],t:'Acceptance on test\'s copy, and soak night 1',
+ s:'The owner\'s checks on the copy all passed, and it is faster than live test. Soak night 1 at 02:30 Pacific: a 94-second backup pause, and the set published.',
+ b:['A real test admin from an allowed address reached only the maintenance page; a phone on cellular couldn\'t connect.','Course 49 loads in 1.40 s against 2.54 s on live test; the login page\'s median is 156 ms against 179 ms.','A 62.7 MiB course backup, the size of test\'s largest, restored in under 30 s, peaking at 543 MiB against a 3 GiB limit.','H5P of both kinds, lessons, books, quizzes, gradebook, search, reports, unoconv and Ghostscript all checked.'],
+ back:'Checks only; nothing to undo.',ref:'§15, §0.14',
+ set:{'dev.N.repo':on('night 1: published'),'dev.N.route':{note:'owner signed in'}}},
+{d:'2026-12-02',when:'2 Dec, 20:29Z',st:'done',env:['dev'],t:'A full return into test\'s fixture',
+ s:'§14 end to end on test\'s own data: the copy fenced, its database converted back to MariaDB in 44 s and imported into moodle_fx_test_bailout, 345 new files added, the fixture switched over, validated, given a recovery set and committed.',
+ b:['68 minutes in all, about 33 of them machine time; the recovery set\'s file copy was the longest step, at 15.5 minutes.','Checksums equal for all 511 tables; the frozen <code>moodle_fx_test</code> still matched its record afterwards.','ELM: nothing to reconcile, and the end-mark unchanged after the fixture\'s cron ran.','Afterwards the copy went back to <code>precommit</code>, ready for soak night 2.'],
+ back:'Until the return\'s commit, <code>legacy-cleanup.sh</code> switches back and drops the return database, only on fresh proof.',ref:'§14, §0.14',lap:'reverse: 44 s',
+ set:{'dev.L.galera':db('moodle','fx_test:frozen','fx_test_bailout'),'dev.L.fx':{note:'fx-test, now on moodle_fx_test_bailout'},'dev.N.route':{note:'reviewers only'}},
+ fl:[['dev.N.pg','lap','pg_dump'],['lap','dev.L.galera','import, 52 s'],['dev.N.data','dev.L.fx','345 new files']]},
+{d:'2026-12-03',when:'3 Dec, today',st:'today',env:['dev'],t:'Today: soak night 2, the S12 restore, then the copy deleted',
+ s:'The second 02:30 backup pause on test\'s copy; then the fixture removed and the S12 combined restore from a named recovery set onto empty storage; then every copy of test\'s data deleted (S16).',
+ b:['The S12 restore proves the database and files come back as a pair: every referenced file present, the encryption canary decrypting, the time recorded.','Soak extras alongside: each scheduled task run once, pgBackRest backups by hand, an alert fired on purpose.','S16 deletion, dated in the log: the release and every PVC, the restore drill, the fixture\'s database and volume.'],
+ back:'Nothing here touches test or prod.',ref:'§9 Pass C, §3 S12 and S16',
+ set:{'dev.L.fx':GONE,'dev.L.galera':db('moodle'),'dev.N.restore':on('named recovery set onto empty storage'),'dev.N.repo':on('night 2'),'dev.lane':'restore, then delete'}},
+{d:'2026-12-03',when:'Thu 3 Dec, evening',st:'plan',env:['test','prod'],t:'E7 on test, then on prod',
+ s:'Two short windows, each its own approval: the unused GitHub sync plugin uninstalled from legacy test and then legacy prod, so no copy of their data can call GitHub.',
+ b:['Each: a fresh backup verified by content, maintenance mode, the uninstall, <code>upgrade.php</code> to recompute the version hashes, then a clean <code>--is-pending</code> and cron running.','Rehearsed in legacy dev on 30 November, including the rollback.','Test and prod keep identical plugin sets (454), so courses still move test → prod as <code>.mbz</code> files.','By now dev is clean again: test\'s copy and the restore drill deleted.'],
+ back:'Restore the plugin\'s saved code directory, reinstall that one plugin, and reload its saved rows if wanted.',ref:'§3 E7',
+ set:Object.assign(drop('dev'),{'test.L.php':{note:'githubsync gone'},'prod.L.php':{note:'githubsync gone'},'dev.lane':'clean'}),
+ fl:[['test.L.galera','lap','verified backups'],['prod.L.galera','lap','']]},
+{d:'2026-12-04',when:'Before the window',st:'plan',env:['test'],t:'Test: psa-moodle installed beside legacy test',
+ s:'Go/no-go for test\'s window first (§9\'s exit gate). Then the new stack goes in beside legacy test with test\'s exact image: fenced, no install, outbound blocked, cron off, two Postgres instances, reviewers only.',
+ b:['E4 in test: legacy <code>build.yml</code> paused and the health monitor scaled to 0 before the install.','Referenced files (about 1.7 GiB) pre-copied while legacy is live: filedir is append-only, so this is safe.','Test fits its existing quota: about 93.1 of 96 GiB with both stacks.'],
+ back:'<code>helm uninstall</code> and delete its PVCs; nothing of legacy test changed.',ref:'§10, §13.1 T−7d',
+ set:Object.assign(stack('test',{app:'fenced',pg:2,data:'pre-copied files'}),{'test.L.mon':zero('0 (E4)'),'test.out':'blocked','test.lane':'coexistence','gh.build':'legacy build.yml: paused (E4)'}),
+ fl:[['test.L.data','test.N.data','1.7 GiB']]},
+{d:'2026-12-04',when:'Fri 4 Dec, 17:00',st:'plan',env:['test'],t:'Test\'s window, T0: freeze legacy test',
+ s:'From 17:00 Pacific. Legacy test\'s state is captured, then it is frozen: CLI maintenance, running tasks drained, cron to 0, Galera quiet for five minutes, and a final dump verified.',
+ b:['<code>state-capture.sh precutover</code> records maintenance mode, cron, every Route\'s YAML and <code>DB_NAME</code>: a rollback restores exactly this (S14).','Everything else in legacy keeps running (D1). Galera is never scaled or restarted.','The latest-abort time comes from the rehearsals\' measured durations. Monday 7 December if Friday slips.'],
+ back:'<code>state-restore.sh precutover</code>: no data lost.',ref:'§13.1',
+ set:Object.assign(freeze('test'),{'test.lane':'window: frozen'}),
+ fl:[['test.L.galera','lap','final dump'],['test.L.data','test.N.data','final delta']]},
+{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'CP1: is the data correct?',
+ s:'On the laptop: restore the dump, drop the reviewed extra tables, check every version, convert with tool_dbtransfer, compare content both ways. Only the expected differences may remain.',
+ b:['Rehearsed with test\'s own data on 1 December: 89 s, 511 tables identical.','A version mismatch stops the pipeline: nothing ever upgrades a copy (S7).','The owner makes the go or no-go call.'],
+ back:'No-go: §13.4, legacy back to its captured state. No data lost.',ref:'§13.1, §15',lap:'test: convert, compare'},
+{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'CP2: does the new site work for admins?',
+ s:'The converted database is restored into the new Postgres and the site starts in web maintenance on its temporary hostname: sessions cleared, caches purged, search index rebuilt, outbound guard checked. Named reviewers check it.',
+ b:['Every response must carry <code>X-PSA-Stack: psa-moodle</code>, so nobody mistakes which stack answered.','Other addresses are refused, and so is a non-reviewer admin from an allowed address.','Test\'s 9 known missing files loaded as known gaps, so the nightly backup doesn\'t alert on them.'],
+ back:'Writer fence or full shutdown, then §13.4. Rehearsed with the new php at 0 and Postgres down: legacy open 19 s later.',ref:'§13.2',
+ set:Object.assign(stack('test',{app:'maint',pg:2,db:['moodle']}),{'test.out':'blocked'}),
+ fl:[['lap','test.N.pg','pg_restore']]},
+{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'CP3: open the site?',
+ s:'The public Route is restricted to reviewers and repointed at psa-moodle-web, certificate untouched. Reviewers sign in with SSO on the real hostname and check courses with synthetic records.',
+ b:['The review profile lets php reach HTTPS for SSO\'s token exchange; email, ELM, web services and GitHub stay blocked.','<code>reviewer-write-check.sql</code> must find no writes by anyone outside the reviewer list.','Undo patches for the Route are generated from the captured YAML before it moves.'],
+ back:'Routes back with the saved patches, then §13.4. No data lost.',ref:'§13.2',
+ set:{'test.route':{to:'N',lock:1},'test.out':'sso'}},
+{d:'2026-12-04',when:'Fri 4 Dec',st:'plan',env:['test'],t:'Test\'s commit point: course developers on psa-moodle',
+ s:'First a named recovery set: a pgBackRest backup and the matching files, copied to the owner\'s encrypted disk and checked. Then the commit is logged with the ELM baseline, outbound and cron go on, the Route is unrestricted and maintenance ends.',
+ b:['The commit point is the first action that can produce an external effect, even if that rollout fails part-way (S11).','Checks after opening: a test email arrives, a cron run succeeds, the first real ELM completion is logged.','Legacy test stays frozen and running: CLI maintenance, cron at 0, Galera untouched.'],
+ back:'From here, going back is a second migration (§14), rehearsed end to end on 2 December.',ref:'§13.3, §3 S11 and S12',lap:'recovery set, checked',
+ set:{'test.N.php':on('live'),'test.N.cron':on('on'),'test.out':'on','test.route':{to:'N',lock:0},'test.lane':'live on psa-moodle'},
+ fl:[['test.N.pg','lap','recovery set'],['test.N.data','lap','']]},
+{d:'2026-12-07',when:'Mon 7 – Wed 9 Dec',st:'plan',env:['test'],t:'Test\'s bail-out window: 3 business days',
+ s:'Course developers work on the new test site while legacy test waits, frozen and running. Every night the backup pause, the newest set\'s age and the logs are checked, and reverse-precheck looks for anything that would block a return.',
+ b:['Site-level administration is frozen for the window (Q20).','Prove the course flow: a course backed up on the new test restores into legacy prod.','If a return is needed: §14, the procedure rehearsed into test\'s fixture (68 minutes).'],
+ back:'A §14 return within the window; after it closes, backups only.',ref:'§10, §13.5',
+ set:{'test.lane':'bail-out, 3 days'},
+ fl:[['test.N.data','prod.L.data','.mbz course flow']]},
+{d:'2026-12-07',when:'From Mon 7 Dec',st:'plan',env:['dev','prod'],t:'Before prod: Pass C for prod, the load test, the deferred drills',
+ s:'In dev, one state at a time: prod\'s data in its own fixture and the new stack, then prod\'s shape (php 3, web 3, Postgres 3) for failover, evictions and the load test that gates prod\'s window.',
+ b:['Load test: 1,500 users and 3,000 requests a minute; proposed pass mark, each page\'s p95 within 20% of legacy\'s. Legacy loads a page in about 200 ms, and losing that is a deal breaker.','Platform Services reviews and schedules the test, even inside dev.','Deferred drills: abandoned returns with legacy PHP or Galera down, backup-pause edge cases, Valkey and session faults under traffic.'],
+ back:'Dev only; every copy deleted at the end (S16).',ref:'§9, §11.1',lap:'prod: about 10 minutes',
+ set:Object.assign(stack('dev',{pg:3,web:'nginx ×3',php:'×3, load test',db:['moodle']}),{'dev.L.fx':on('fx-prod: prod\'s legacy, from its package'),'dev.L.galera':db('moodle','fx_prod'),'dev.out':'blocked','dev.lane':'Pass C prod, HA, load'}),
+ fl:[['prod.L.galera','lap','prod dump'],['lap','dev.N.pg','prod, converted']]},
+{d:'2026-12-09',when:'Before prod\'s window',st:'plan',env:['prod'],t:'Prod: psa-moodle beside legacy prod',
+ s:'With the temporary quota in place, the new stack goes in beside legacy prod with prod\'s exact image: fenced, no install, outbound blocked, cron off, three Postgres instances. Referenced files (about 3 GiB) pre-copied.',
+ b:['E4 in prod: the health monitor scaled to 0 before the install.','Quota recomputed with admitted requests at T−1d: about 133 of 144 GiB of storage.','Prod\'s static fence page provisioned and verified; it was at 0 replicas.','Dev\'s copies of prod deleted after Pass C (S16).'],
+ back:'<code>helm uninstall</code> and delete its PVCs.',ref:'§11.1',
+ set:Object.assign(drop('dev'),stack('prod',{app:'fenced',pg:3,data:'pre-copied files'}),{'dev.L.fx':GONE,'dev.L.galera':db('moodle'),'dev.lane':'clean','prod.L.mon':zero('0 (E4)'),'prod.L.fence':on('maintenance-message'),'prod.out':'blocked','prod.lane':'coexistence'}),
+ fl:[['prod.L.data','prod.N.data','about 3 GiB']]},
+{d:'2026-12-10',when:'Thu 10 Dec, 17:00',st:'plan',env:['prod'],t:'Prod\'s window: freeze, CP1, CP2, CP3',
+ s:'The same sequence as test: capture, CLI maintenance, drain, cron to 0, final dump, the laptop conversion (about 10 minutes for prod), pg_restore, reviewer checks, then both public Routes restricted and repointed, and SSO checked.',
+ b:['Both prod Routes move. learning.gww.gov.bc.ca keeps its custom certificate; only the backend, port and timeout change.','After 17:00 on weekdays no hour had more than 4 users, so an evening maintenance page goes essentially unseen.','Monday 14 December if the earliest date slips.'],
+ back:'At every checkpoint: §13.4, no data lost.',ref:'§11, §13',lap:'prod: convert, compare',
+ set:Object.assign(freeze('prod'),stack('prod',{app:'maint',pg:3,web:'nginx ×3',db:['moodle']}),{'prod.route':{to:'N',lock:1},'prod.out':'sso','prod.lane':'window'}),
+ fl:[['prod.L.galera','lap','final dump'],['lap','prod.N.pg','pg_restore']]},
+{d:'2026-12-10',when:'Thu 10 Dec',st:'plan',env:['prod'],t:'Prod\'s commit point: learners on psa-moodle',
+ s:'Recovery set to the encrypted disk, the commit recorded with the ELM baseline, outbound and cron on, Routes unrestricted, maintenance off. Learners are on the new stack.',
+ b:['The owner confirms with ELM that the first real completion arrived.','Every night at 02:30 Pacific the site pauses for about a minute for its paired backup.','Legacy prod stays frozen and running through the bail-out window.'],
+ back:'A second migration (§14) within 5 business days.',ref:'§11.3, §13.3',lap:'recovery set, checked',
+ set:{'prod.N.php':on('live ×3'),'prod.N.cron':on('on'),'prod.out':'on','prod.route':{to:'N',lock:0},'prod.lane':'live on psa-moodle'},
+ fl:[['prod.N.pg','lap','recovery set'],['prod.N.data','lap','']]},
+{d:'2026-12-11',when:'5 business days',st:'plan',env:['prod'],t:'Prod\'s bail-out window: 5 business days',
+ s:'Legacy prod waits, frozen and running, with the same nightly checks as test. After both bail-out windows close, test moves to prod\'s build in its own window, so the two run identical code again.',
+ b:['Site-level administration is frozen for the window (Q20).','If a return is needed: §14, its own window, checks, commit point and ELM reconciliation.','Test and prod must stay on one Moodle build: <code>.mbz</code> backups can\'t restore into an older Moodle.'],
+ back:'A §14 return within the window; after it closes, backups only.',ref:'§10, §11.3',
+ set:{'prod.lane':'bail-out, 5 days'}},
+{d:'2026-12-18',when:'After sign-off',st:'plan',env:['dev','test','prod'],t:'Phase 5: decommission, dev first',
+ s:'Per environment, after its bail-out window and sign-off: archive the unreferenced files, scale legacy to 0 with Galera last, wait, then delete legacy objects by name from a reviewed list. The public Routes are adopted into the chart.',
+ b:['The temporary quota is returned; moodle-nginx\'s workflows are archived and its repository made read-only.','a58ce1 is retired and ad4087 released.','Last of all, a week after prod\'s cutover: compress Moodle\'s pages in nginx (course 49\'s page is 1.09 MB uncompressed).'],
+ back:'From here, restore from backups only.',ref:'§12',
+ set:(()=>{const r={};ENVS.forEach(e=>{Object.keys(LAY.L).concat(['fence']).forEach(k=>r[e+'.L.'+k]=GONE);r[e+'.lane']=e==='dev'?'legacy removed':'psa-moodle only'});r['dev.route']={to:'none'};r['test.N.route']=GONE;r['prod.N.route']=GONE;r['gh.build']='legacy build.yml: archived';r['gh.sched']='legacy scheduled-rebuild.yml: archived';return r})()}
+];
+
+function apply(s,set){
+  for(const [k,v] of Object.entries(set||{})){
+    const p=k.split('.');let o=s;
+    for(let i=0;i<p.length-1;i++)o=o[p[i]]||(o[p[i]]={});
+    const last=p[p.length-1],cur=o[last];
+    if(v&&typeof v==='object'&&!('to' in v)&&v.on!==0&&cur&&typeof cur==='object'&&cur.on)Object.assign(cur,clone(v));
+    else o[last]=clone(v);
+  }
+  return s;
+}
+const ST=[];{let s=base();STEPS.forEach(st=>{s=apply(clone(s),st.set);ST.push(s)})}
+const N=STEPS.length;
+
+/* static drawing */
+const dg=document.getElementById('dg');
+let g=`<defs>
+<pattern id="hL" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hl" x1="1" y1="0" x2="1" y2="7"/></pattern>
+<pattern id="hN" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hn" x1="1" y1="0" x2="1" y2="7"/></pattern>
+<pattern id="hC" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="hcb" width="7" height="7"/><line class="hl" x1="1" y1="0" x2="1" y2="7"/></pattern>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="arh" d="M0,1L10,5L0,9z"/></marker>
+</defs>
+<text class="hdr" x="${UX}" y="22">Namespace</text><text class="hdr" x="${LX}" y="22">moodle-nginx (legacy)</text><text class="hdr" x="${NX}" y="22">psa-moodle (new)</text><text class="hdr" x="${EX}" y="22">Egress</text>`;
+ENVS.forEach(e=>{const {y,h}=LANE[e];
+  g+=`<rect class="lane" id="ln-${e}" x="0" y="${y}" width="${W}" height="${h}" rx="4"/>
+<text class="nm" x="${UX}" y="${y+28}">950003-${e}</text><text class="role" data-max="${UW}" x="${UX}" y="${y+50}">${esc(ROLE[e])}</text><text class="st" id="st-${e}" x="${UX}" y="${y+72}"></text>
+<path class="rth" id="rth-${e}"/>
+<rect class="pill" x="${UX}" y="${y+100}" width="${UW}" height="46" rx="23"/><text class="lb s" x="${UX+16}" y="${y+119}">${esc(HOST[e][0])}</text><text class="nt s" data-max="${UW-26}" x="${UX+16}" y="${y+137}">${esc(HOST[e][1])}</text>`;
+});
+ENVS.forEach(e=>['L','N'].forEach(side=>keysFor(e,side).forEach(k=>{
+  const sm=k==='fence',r=rectOf(e,side,k),wide=!sm&&r.w>CW+5&&r.w<3*CW;
+  g+=`<g class="cmp ${side==='L'?'leg':'new'}" id="c-${e}-${side}-${k}"><rect class="halo" x="${r.x-5}" y="${r.y-5}" width="${r.w+10}" height="${r.h+10}" rx="10"/><rect class="box" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="6"/><rect class="hatch" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="6"/><text class="lb${sm?' s':''}" x="${r.x+10}" y="${r.y+(sm?19:22)}">${esc(sm?'fence page':LAY[side][k][3])}</text><text class="nt${sm?' s':''}" ${wide?'text-anchor="end" ':''}x="${wide?r.x+r.w-10:r.x+10}" y="${r.y+(wide?22:sm?37:43)}"></text><g class="chs"></g></g>`;
+})));
+ENVS.forEach(e=>{
+  g+=`<path class="rt" id="rt-${e}" marker-end="url(#ar)"/><text class="rl" id="rl-${e}" text-anchor="middle" x="${(588+NX)/2}" y="${LANE[e].y+33}"></text>`;
+  const y=row(e,1),cy=y+27;
+  g+=`<g class="eg" id="eg-${e}"><rect class="halo" x="${EX-5}" y="${y-5}" width="${EW+10}" height="64" rx="12"/><line class="egl" x1="${NX+3*CW+2*G}" y1="${cy}" x2="${EX-1}" y2="${cy}" marker-end="url(#ar)"/><rect class="egb" x="${EX}" y="${y}" width="${EW}" height="54" rx="8"/><text class="lb s" x="${EX+10}" y="${y+21}">outbound</text><text class="nt s" id="egt-${e}" x="${EX+10}" y="${y+42}"></text><g class="ban"><circle cx="${EX+EW-18}" cy="${y+17}" r="7.5"/><line x1="${EX+EW-23}" y1="${y+22}" x2="${EX+EW-13}" y2="${y+12}"/></g></g>`;
+});
+const box=(id,x,w,lines,cls)=>`<g id="${id}"><rect class="halo" x="${x-5}" y="${BY-5}" width="${w+10}" height="106" rx="12"/><rect class="${cls||'bx'}" x="${x}" y="${BY}" width="${w}" height="96" rx="8"/>${lines.map((l,i)=>`<text class="${i?'nt s':'lb s'}${l[2]?' '+l[2]:''}"${l[1]?` id="${l[1]}"`:''} data-max="${w-22}" x="${x+12}" y="${BY+21+i*17}">${esc(l[0])}</text>`).join('')}</g>`;
+g+=box('gh',LX,334,[['GitHub Actions'],['','gh-build'],['','gh-sched'],['','gh-exact'],['','gh-deploy']]);
+g+=box('lap',536,300,[['Owner\'s laptop, encrypted disk'],['MariaDB → tool_dbtransfer → Postgres'],['dumps, file copies, recovery sets','','muted'],['','lap-n']],'lapb');
+g+=box('reg',848,334,[['Image registry'],['Artifactory m950-learning'],['every image pinned by digest','','muted']]);
+g+=box('net',EX,EW,[['Internet'],['ELM completions API'],['SMTP relay, SSO'],['GitHub API']]);
+g+=`<g id="fl"></g><g id="fll"></g>`;
+dg.innerHTML=g;
+
+function fit(el,max){if(!el.getComputedTextLength)return;el.removeAttribute('textLength');el.removeAttribute('lengthAdjust');try{const w=el.getComputedTextLength();if(w>max){el.setAttribute('textLength',max);el.setAttribute('lengthAdjust','spacingAndGlyphs')}}catch(_){}}
+function routeD(e,to){
+  const y=LANE[e].y,py=y+123,r1=row(e,1)+27,x0=UX+UW,nx=NX+64;
+  if(to==='L')return`M${x0},${py} C${x0+10},${py} ${LX-14},${r1} ${LX-1},${r1}`;
+  if(to==='fence')return`M${UX+UW/2},${y+146} L${UX+UW/2},${y+175}`;
+  if(to==='N')return`M${x0},${py} L${x0+2},${py} Q${x0+8},${py} ${x0+8},${py-6} L${x0+8},${y+22} Q${x0+8},${y+16} ${x0+14},${y+16} L${nx-10},${y+16} Q${nx},${y+16} ${nx},${y+26} L${nx},${row(e,1)-1}`;
+  return'';
+}
+const OUT={blocked:['guard on: blocked','shut'],sso:['SSO only','shut'],on:['on: ELM, email, SSO','open'],mock:['on: to ELM mock','open']};
+function rectAny(id){const [e,side,k]=id.split('.');return rectOf(e,side,k)}
+function flowGeo(a,b){
+  if(a==='lap'||b==='lap'){
+    const R=rectAny(a==='lap'?b:a),leg=R.x<686,ex=leg?R.x+R.w:R.x,ey=R.y+R.h/2,ax=leg?621:751,ay=BY-1;
+    const c1=[ex+(leg?54:-54),ey],c2=[ax,ay-(ay-ey)*.55];
+    const p=a==='lap'?[[ax,ay],c2,c1,[ex,ey]]:[[ex,ey],c1,c2,[ax,ay]];
+    return{p,lap:leg?'L':'R'};
+  }
+  const A=rectAny(a),B=rectAny(b);let P0,P1,P2,P3;
+  if(B.x>=A.x+A.w||B.x+B.w<=A.x){const r=B.x>=A.x+A.w;P0=[r?A.x+A.w:A.x,A.y+A.h/2];P3=[r?B.x:B.x+B.w,B.y+B.h/2];const dx=Math.max(40,Math.abs(P3[0]-P0[0])/2)*(r?1:-1);P1=[P0[0]+dx,P0[1]];P2=[P3[0]-dx,P3[1]];}
+  else{const ox=(Math.max(A.x,B.x)+Math.min(A.x+A.w,B.x+B.w))/2,dn=B.y>A.y;P0=[ox,dn?A.y+A.h:A.y];P3=[ox,dn?B.y:B.y+B.h];const dy=(P3[1]-P0[1])/2;P1=[ox,P0[1]+dy];P2=[ox,P3[1]-dy];}
+  return{p:[P0,P1,P2,P3]};
+}
+const bz=(p,t)=>[0,1].map(i=>(1-t)**3*p[0][i]+3*(1-t)**2*t*p[1][i]+3*(1-t)*t**2*p[2][i]+t**3*p[3][i]);
+
+/* timeline */
+const tl=document.getElementById('tl');
+const dayN=s=>{const [y,m,d]=s.split('-').map(Number);return Date.UTC(y,m-1,d)/864e5};
+const TODAY='2026-12-03';
+let cur=0;
+function drawTL(){
+  const Wt=tl.clientWidth,Ht=tl.clientHeight;if(!Wt)return;
+  const ml=14,mr=14,d0=dayN('2026-11-16'),d1=dayN('2026-12-22'),X=d=>ml+(d-d0)/(d1-d0)*(Wt-ml-mr),nar=Wt<560;
+  const ax=Ht-34,base=ax-14;
+  const PH=[[0,'2026-11-18','2026-11-19','0 discovery','0'],[1,'2026-11-19','2026-11-26','1 local prep','1'],[0,'2026-11-26','2026-12-10','2 dev rehearsals','2 dev'],[1,'2026-12-04','2026-12-10','3 test','3'],[0,'2026-12-10','2026-12-18','4 prod','4'],[1,'2026-12-18','2026-12-22','5 decommission','5']];
+  const BO=[[1,'2026-12-07','2026-12-10'],[0,'2026-12-11','2026-12-18']];
+  let s=`<defs><pattern id="tH" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hl" x1="1" y1="0" x2="1" y2="6"/></pattern></defs>`;
+  PH.forEach(([r,a,b,l,sl])=>{const y=r?46:20,t=nar?sl:l,xa=X(dayN(a)),over=xa+t.length*7.6>Wt-mr;s+=`<rect class="tlp" x="${xa}" y="${y}" width="${Math.max(3,X(dayN(b))-xa-2)}" height="8" rx="2"/><text class="tlpl"${over?' text-anchor="end"':''} x="${over?Wt-mr:xa}" y="${y-5}">${esc(t)}</text>`});
+  BO.forEach(([r,a,b])=>{const y=r?46:20;s+=`<rect class="tlbo" x="${X(dayN(a))}" y="${y}" width="${X(dayN(b))-X(dayN(a))-2}" height="8"/>`});
+  s+=`<line class="tlax" x1="${ml}" x2="${Wt-mr}" y1="${ax}" y2="${ax}"/>`;
+  for(let d=d0;d<=d1;d++){const x=X(d+.5),mon=(d-d0)%7===0;if(nar&&!mon)continue;s+=`<line class="tlax" x1="${x}" x2="${x}" y1="${ax}" y2="${ax+(mon?6:3)}"/>`;if(mon){const dt=new Date(d*864e5);s+=`<text class="tlt" text-anchor="middle" x="${x}" y="${ax+21}">${dt.getUTCDate()} ${['Nov','Dec'][dt.getUTCMonth()-10]}</text>`}}
+  const tx=X(dayN(TODAY)+.5);
+  s+=`<line class="tltd" x1="${tx}" x2="${tx}" y1="62" y2="${ax}"/><text class="tltdl" text-anchor="end" x="${tx-6}" y="74">today</text>`;
+  const cnt={};
+  STEPS.forEach((st,i)=>{const k=cnt[st.d]=(cnt[st.d]||0)+1,x=X(dayN(st.d)+.5),y=base-(k-1)*14,c=i===cur;
+    s+=`<circle class="dot ${st.st}${c?' cur':''}" cx="${x}" cy="${y}" r="${c?7.5:5.5}"/><circle class="hit" data-i="${i}" cx="${x}" cy="${y}" r="10"><title>${esc((i+1)+'. '+st.when+': '+st.t)}</title></circle>`});
+  tl.innerHTML=s;
+}
+tl.addEventListener('click',ev=>{const i=ev.target.getAttribute&&ev.target.getAttribute('data-i');if(i!=null)go(+i)});
+const tlro=new ResizeObserver(drawTL);tlro.observe(tl);
+
+/* index */
+const SL={done:'Done',today:'Today',plan:'Planned'};
+document.getElementById('list').innerHTML=STEPS.map((st,i)=>`<li><button data-i="${i}"><span class="n">${i+1}</span><span class="d">${esc(st.when)}</span><span>${esc(st.t)}</span><span class="chip s-${st.st}">${SL[st.st]}</span></button></li>`).join('');
+document.getElementById('list').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b){go(+b.dataset.i);document.getElementById('bar').scrollIntoView({behavior:'smooth',block:'start'})}});
+
+/* paint one step */
+const J=o=>JSON.stringify(o===undefined?GONE:o);
+function paint(i){
+  const s=ST[i],p=i?ST[i-1]:ST[i],st=STEPS[i];
+  ENVS.forEach(e=>{
+    document.getElementById('ln-'+e).classList.toggle('f',st.env.includes(e));
+    {const t=document.getElementById('st-'+e);t.textContent=s[e].lane;fit(t,UW)}
+    ['L','N'].forEach(side=>keysFor(e,side).forEach(k=>{
+      const c=s[e][side][k]||GONE,el=document.getElementById(`c-${e}-${side}-${k}`),r=rectOf(e,side,k);
+      el.classList.toggle('on',!!c.on);
+      if(!c.on){el.classList.remove('chg');return}
+      el.classList.remove('m-run','m-zero','m-maint','m-fenced');el.classList.add('m-'+c.mode);
+      el.classList.toggle('chg',i>0&&J(c)!==J(p[e][side][k]));
+      const lb=el.querySelector('.lb'),nt=el.querySelector('.nt');
+      lb.textContent=c.label||(k==='fence'?'fence page':LAY[side][k][3]);nt.textContent=c.note||'';
+      const wide=k!=='fence'&&r.w>CW+5&&r.w<3*CW;
+      fit(lb,r.w-20);fit(nt,wide?Math.max(40,r.w-30-lb.getComputedTextLength()):r.w-20);
+      let x=r.x+10,h='';
+      (c.chips||[]).forEach(([n,m])=>{const w=n.length*7+14;h+=`<g class="ch c-${m}"><rect x="${x}" y="${r.y+29}" width="${w}" height="19" rx="4"/><text x="${x+7}" y="${r.y+43}">${esc(n)}</text></g>`;x+=w+6});
+      el.querySelector('.chs').innerHTML=h;
+    }));
+    const rt=s[e].route,prt=p[e].route,d=routeD(e,rt.to),rp=document.getElementById('rt-'+e),rh=document.getElementById('rth-'+e);
+    rp.setAttribute('d',d||'M0,0');rp.style.display=d?'':'none';rp.classList.toggle('lock',!!rt.lock);
+    rh.setAttribute('d',d||'M0,0');rh.classList.toggle('chg',!!d&&i>0&&J(rt)!==J(prt));
+    document.getElementById('rl-'+e).textContent=rt.to==='N'&&rt.lock?'reviewers only':'';
+    const eg=document.getElementById('eg-'+e),o=OUT[s[e].out];
+    eg.classList.toggle('on',!!o);
+    if(o){document.getElementById('egt-'+e).textContent=o[0];eg.classList.toggle('open',o[1]==='open');eg.classList.toggle('shut',o[1]==='shut')}
+    eg.classList.toggle('chg',!!o&&i>0&&s[e].out!==p[e].out);
+  });
+  let ghc=false;['build','sched','exact','deploy'].forEach(k=>{const t=document.getElementById('gh-'+k);t.textContent=s.gh[k];fit(t,312);if(i>0&&s.gh[k]!==p.gh[k])ghc=true});
+  document.getElementById('gh').classList.toggle('chg',ghc);
+  const fls=st.fl||[];
+  {const t=document.getElementById('lap-n');t.textContent=st.lap||'';fit(t,278)}
+  document.getElementById('lap').classList.toggle('chg',!!st.lap||fls.some(f=>f[0]==='lap'||f[1]==='lap'));
+  let fp='',fl='';const side={L:0,R:0};
+  fls.forEach(([a,b,lab])=>{
+    const G2=flowGeo(a,b),q=G2.p,d=`M${q[0]} C${q[1]} ${q[2]} ${q[3]}`;
+    fp+=`<path class="fl0" d="${d}"/><path class="fl fln" d="${d}" marker-end="url(#ar)"/>`;
+    if(!lab)return;
+    if(G2.lap){const k=side[G2.lap]++,L=G2.lap==='L';fl+=`<text class="fll" text-anchor="${L?'end':'start'}" x="${L?611:761}" y="${BY-12-k*17}">${esc(lab)}</text>`}
+    else{const m=bz(q,.5);fl+=`<text class="fll" text-anchor="middle" x="${m[0]}" y="${m[1]-9}">${esc(lab)}</text>`}
+  });
+  document.getElementById('fl').innerHTML=fp;document.getElementById('fll').innerHTML=fl;
+}
+
+/* step text and controls */
+const ENVN={dev:'950003-dev',test:'950003-test',prod:'950003-prod'};
+function go(i,fromHash){
+  cur=Math.max(0,Math.min(N-1,i));const st=STEPS[cur];
+  paint(cur);drawTL();
+  document.getElementById('m').innerHTML=`<span>Step ${cur+1} of ${N}</span><span>${esc(st.when)}</span><span class="chip s-${st.st}">${SL[st.st]}</span>`;
+  document.getElementById('t').textContent=st.t;
+  document.getElementById('s').textContent=st.s;
+  document.getElementById('b').innerHTML=st.b.map(x=>`<li>${x}</li>`).join('');
+  document.getElementById('back').innerHTML=st.back;
+  document.getElementById('where').innerHTML=`Runbook ${esc(st.ref)}. ${st.env.length?esc(st.env.map(e=>ENVN[e]).join(', ')):'The laptop only'}.`;
+  document.getElementById('prev').disabled=cur===0;document.getElementById('next').disabled=cur===N-1;
+  document.querySelectorAll('#list button').forEach(b=>b.classList.toggle('cur',+b.dataset.i===cur));
+  if(!fromHash){try{history.replaceState(null,'','#step-'+(cur+1))}catch(_){}}
+}
+let timer=null;
+const playBtn=document.getElementById('play');
+function stop(){clearInterval(timer);timer=null;playBtn.textContent='Play';playBtn.setAttribute('aria-pressed','false')}
+function play(){if(cur>=N-1)go(0);timer=setInterval(()=>{if(cur>=N-1){stop();return}go(cur+1)},5200);playBtn.textContent='Pause';playBtn.setAttribute('aria-pressed','true')}
+playBtn.addEventListener('click',()=>timer?stop():play());
+document.getElementById('prev').addEventListener('click',()=>{stop();go(cur-1)});
+document.getElementById('next').addEventListener('click',()=>{stop();go(cur+1)});
+const todayIdx=STEPS.findIndex(st=>st.st==='today');
+document.getElementById('today').addEventListener('click',()=>{stop();go(todayIdx)});
+document.addEventListener('keydown',ev=>{
+  if(ev.target.closest&&ev.target.closest('input,select,textarea'))return;
+  if(ev.key==='ArrowRight'){stop();go(cur+1);ev.preventDefault()}
+  else if(ev.key==='ArrowLeft'){stop();go(cur-1);ev.preventDefault()}
+  else if(ev.key==='Home'&&!ev.target.closest('button')){stop();go(0)}
+  else if(ev.key==='End'&&!ev.target.closest('button')){stop();go(N-1)}
+});
+const fromHash=()=>{const m=/^#step-(\d+)$/.exec(location.hash||'');return m?+m[1]-1:null};
+window.addEventListener('hashchange',()=>{const h=fromHash();if(h!=null&&h!==cur)go(h,true)});
+const h0=fromHash();
+go(h0==null?0:h0,true);
+dg.querySelectorAll('[data-max]').forEach(t=>fit(t,+t.dataset.max));
+const dgro=new ResizeObserver(()=>paint(cur));dgro.observe(dg);
+}
+</script>
+</body>
+</html>
