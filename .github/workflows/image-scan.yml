@@ -83,32 +83,32 @@ jobs:
 
       - name: Upload php results to code scanning
         if: always() && hashFiles('scan/php.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: scan/php.sarif
           category: image-scan-php
       - name: Upload web results to code scanning
         if: always() && hashFiles('scan/web.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: scan/web.sarif
           category: image-scan-web
       - name: Upload cron results to code scanning
         if: always() && hashFiles('scan/cron.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: scan/cron.sarif
           category: image-scan-cron
       - name: Upload ops results to code scanning
         if: always() && hashFiles('scan/ops.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: scan/ops.sarif
           category: image-scan-ops
 
       - name: Upload valkey results to code scanning
         if: always() && hashFiles('scan/valkey.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: scan/valkey.sarif
           category: image-scan-valkey
