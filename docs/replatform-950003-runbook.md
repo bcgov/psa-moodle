@@ -1156,7 +1156,11 @@ before the build, is clear for test → dev.
   - the new loop stays under 5 s old through a long run and passes on the exit code;
   - past the cap it stops beating;
   - the backup-pause path is unchanged.
-- **Before prod's window:** prove the fix in dev, then deploy it to test (chart only), §11.1.
+- **Proven and deployed, 2026-12-04:**
+  - **Dev:** `deploy-950003` run 47440452955 turned cron on in dev's copy, with the guard on. One cron run lasted
+    16 min 51 s and did all 50 course backups, which were queued by hand. It had 0 restarts, the heartbeat was 0 to 4 s
+    old every minute, and it ended with rc 0.
+  - **Test:** `commit` run 47445708719, with the same images. Only cron restarted, and its first runs ended normally.
 
 ## 1. Summary
 
@@ -3073,8 +3077,9 @@ changed from the plan below:
   of prod verified by content first, then E7's steps and checks. The recovery package (S8) is built after E7.
 - **`build-exact` for prod at `9f80c6f` or later.** Earlier ops images misread the backup volume's free space, so every
   nightly moodledata backup would fail (test's window, 2026-12-03).
-- **The cron heartbeat fix in the chart** (`cron.maxTickSeconds`), proven in dev and running in test first. Without it,
-  a cron run longer than about 12 minutes is killed mid-task (test's bail-out night 1, 2026-12-04, §0.14).
+- **The cron heartbeat fix in the chart** (`cron.maxTickSeconds`, `cef4ea2` or later). Without it, a cron run longer
+  than about 12 minutes is killed mid-task (test's bail-out night 1, 2026-12-04, §0.14). Proven in dev and live in test
+  since 2026-12-04; prod takes it with its own deploy.
 - Build the prod recovery package (S8), and pass Pass C for prod (J3).
 - **The load test passed** (§9 "Performance acceptance"; booked with Platform Services), and prod's temporary quota (D1)
   in place.

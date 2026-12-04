@@ -158,6 +158,6 @@ late morning Pacific; test had been in web maintenance, with no users, since bef
 - **Night 1 (4 December):**
   - every check passed: a 9 s pause, the database backups and the precheck;
   - **one finding:** the cron liveness probe killed two long cron runs during test's automated course backups. The
-    chart fix is in the runbook's §0.14, and it goes to dev, then test, before prod's window.
+    chart fix (`cef4ea2`) was proven in dev and deployed to test the same afternoon (runbook §0.14).
 - **The course flow (§10):** a course backed up from the new test must restore into legacy prod. Prod still has
   `local_githubsync` until its own E7, which doesn't affect a course backup: the plugin has no backup or restore code.
