@@ -90,6 +90,10 @@ cron:
   # tasks for 3 minutes, so the nightly backup's drain waited up to that long (Pass A: 162 s). 0 = one pass per tick,
   # then the loop's own sleep; the drain then waits only for the task running when the page goes up.
   keepAliveSeconds: 0
+  # deployment mode: how long one cron.php run is kept alive before the liveness probe may restart it (about 10 minutes
+  # later). Moodle stops starting ad hoc tasks after 30 minutes of a run (task_adhoc_max_runtime), so 2 hours leaves
+  # room for one long task (a course backup or restore) without keeping a stuck run for long.
+  maxTickSeconds: 7200
   schedule: "*/1 * * * *"     # cronjob mode only (Kyverno forces hourly on Silver)
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 30

@@ -1132,6 +1132,32 @@ before the build, is clear for test → dev.
   - a dump taken after E1 carries `maintenance_enabled = 'cli mode'` (§13.2);
   - after E7 the frozen checksums cover 710 tables, not 713.
 
+**Test's bail-out night 1 (2026-12-04): every §13.5 check passed; one finding.**
+- **The checks:**
+  - the files backup paused for 9 s and published its set;
+  - the database backups, the integrity check and the pair-age check all OK;
+  - the return precheck found no collisions in 79 unique indexes;
+  - no PHP fatal errors;
+  - legacy still frozen.
+- **Finding: the cron liveness probe killed long cron runs.** The loop wrote its heartbeat only when a run ended, and
+  the probe allows 10 minutes, so a run past about 12 minutes was killed.
+  - A restarted container inherited the stale heartbeat from the pod's `emptyDir`, so it got only about 4 minutes.
+  - **What triggered it:** test's automated course backups at midnight. Each builds the whole backup, up to 98 s, and
+    then fails on the unwritable destination, the known May issue. Cron was killed twice.
+  - The two course-backup tasks it was running were left marked as running. Moodle's daily lock clean-up marks them
+    failed.
+  - **For prod**, with more courses, this could become a kill loop.
+- **Fix:**
+  - the loop writes the heartbeat when it starts, and every 5 s while `cron.php` runs, for up to
+    `cron.maxTickSeconds` (2 hours; Moodle stops starting ad hoc tasks after 30 minutes of a run);
+  - only a stuck loop, or a run past that limit, is restarted.
+- **Tested locally** in the cron image, with a stand-in for `cron.php`:
+  - the old loop reproduces the stale heartbeat;
+  - the new loop stays under 5 s old through a long run and passes on the exit code;
+  - past the cap it stops beating;
+  - the backup-pause path is unchanged.
+- **Before prod's window:** prove the fix in dev, then deploy it to test (chart only), §11.1.
+
 ## 1. Summary
 
 | | |
@@ -3047,6 +3073,8 @@ changed from the plan below:
   of prod verified by content first, then E7's steps and checks. The recovery package (S8) is built after E7.
 - **`build-exact` for prod at `9f80c6f` or later.** Earlier ops images misread the backup volume's free space, so every
   nightly moodledata backup would fail (test's window, 2026-12-03).
+- **The cron heartbeat fix in the chart** (`cron.maxTickSeconds`), proven in dev and running in test first. Without it,
+  a cron run longer than about 12 minutes is killed mid-task (test's bail-out night 1, 2026-12-04, §0.14).
 - Build the prod recovery package (S8), and pass Pass C for prod (J3).
 - **The load test passed** (§9 "Performance acceptance"; booked with Platform Services), and prod's temporary quota (D1)
   in place.

@@ -51,7 +51,11 @@ spec:
             - |
               set -u
               HEARTBEAT=/mnt/ramdisk/cron-heartbeat
-              echo "[cron-loop] starting; interval=${CRON_INTERVAL}s"
+              beat() { date -u +%s > "${HEARTBEAT}"; }
+              echo "[cron-loop] starting; interval=${CRON_INTERVAL}s, longest tick kept alive ${CRON_MAX_TICK}s"
+              # The heartbeat lives in the pod's emptyDir, so a restarted container would inherit the killed one's
+              # stale time and be killed again within minutes (950003-test, 2026-12-04). Start fresh.
+              beat
               FENCE=/var/www/moodledata/climaintenance.html
               while true; do
                 # C8/J1: during the nightly backup pause, start no cron.php. A backup page older than 15 minutes means
@@ -61,14 +65,24 @@ spec:
                     rm -f "$FENCE"; echo "[cron-loop] ALERT removed a stale backup maintenance page (older than 15 min)"
                   else
                     echo "[cron-loop] backup pause in progress: skipping this tick"
-                    date -u +%s > "${HEARTBEAT}"; sleep "${CRON_INTERVAL}"; continue
+                    beat; sleep "${CRON_INTERVAL}"; continue
                   fi
                 fi
                 echo "[cron-loop] tick start $(date -u +%FT%TZ)"
-                php /var/www/html/admin/cli/cron.php --keep-alive="${CRON_KEEPALIVE}" 2>&1
+                # Beat while cron.php runs, for up to CRON_MAX_TICK: a long tick is work, not a wedge (2026-12-04: test's
+                # automated course backups ran past 10 minutes and the probe killed cron twice, mid-task). Only a tick
+                # longer than that stops beating, and the probe restarts the container 10 to 13 minutes later.
+                php /var/www/html/admin/cli/cron.php --keep-alive="${CRON_KEEPALIVE}" 2>&1 &
+                php_pid=$!
+                started=$(date -u +%s)
+                while kill -0 "${php_pid}" 2>/dev/null; do
+                  if [ $(( $(date -u +%s) - started )) -lt "${CRON_MAX_TICK}" ]; then beat; fi
+                  sleep 5
+                done
+                wait "${php_pid}"
                 rc=$?
                 echo "[cron-loop] tick end rc=${rc} $(date -u +%FT%TZ)"
-                date -u +%s > "${HEARTBEAT}"
+                beat
                 sleep "${CRON_INTERVAL}"
               done
           env:
@@ -76,12 +90,14 @@ spec:
               value: {{ .Values.cron.intervalSeconds | quote }}
             - name: CRON_KEEPALIVE
               value: {{ .Values.cron.keepAliveSeconds | default 0 | quote }}
+            - name: CRON_MAX_TICK
+              value: {{ .Values.cron.maxTickSeconds | default 7200 | quote }}
             {{- include "psa-moodle.appEnv" . | nindent 12 }}
           resources:
             {{- toYaml .Values.cron.resources | nindent 12 }}
           livenessProbe:
-            # Restart only if a tick hasn't completed in ~10 min — recovers a
-            # wedged cron.php without false-killing a legitimately long tick.
+            # The loop beats every 5 s while cron.php runs, for up to cron.maxTickSeconds, and between ticks. So this
+            # fires only when the loop itself is stuck, or a tick has run past maxTickSeconds plus about 10 minutes.
             exec:
               command:
                 - /bin/sh
