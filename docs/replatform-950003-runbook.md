@@ -1,9 +1,12 @@
 # Runbook: replatform 950003 from moodle-nginx to psa-moodle
 
-> **Status: test's window ran and committed on 2026-12-03.** 950003-test serves psa-moodle from 22:35Z; legacy test is
-> frozen and running for the bail-out window, which closes after Tuesday 8 December (§10;
-> [test-window-2026-12-03.md](test-window-2026-12-03.md)). Prod's E7 moved into prod's own window (§16). Next: the
-> nightly checks through test's bail-out window, then prod's prerequisites (§11.1).
+> **Status: test's window ran and committed on 2026-12-03.** 950003-test serves psa-moodle from 22:35Z (15:35 PT);
+> legacy test is frozen and running for the bail-out window, which closes after Tuesday 8 December (§10;
+> [test-window-2026-12-03.md](test-window-2026-12-03.md)). Bail-out nights 1 to 3 passed, and the cron fix and the new
+> backup settings are live in test (§0.14). Test's copy is deleted from dev (S16), so Pass C for prod can start.
+> **Prod's window is proposed for Thursday 10 December from 17:00 PT,** without the formal load test (owner,
+> 2026-12-06, §16). Prod's E7 moved into prod's own window. Next: prod's deploy access, Pass C for prod, then the rest
+> of §11.1.
 >
 > **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
@@ -1161,6 +1164,47 @@ before the build, is clear for test → dev.
     16 min 51 s and did all 50 course backups, which were queued by hand. It had 0 restarts, the heartbeat was 0 to 4 s
     old every minute, and it ended with rc 0.
   - **Test:** `commit` run 47445708719, with the same images. Only cron restarted, and its first runs ended normally.
+
+**Test's bail-out nights 2 and 3 (2026-12-05 and 12-06): every §13.5 check passed.**
+- The files backup paused for 9 s and 10 s and published both sets. Saturday evening's weekly full, the integrity
+  checks and the pair-age checks were all OK.
+- No scheduled task failed over the two days. The return precheck found no collisions. Legacy is still frozen.
+
+**Found over the weekend: test's backup repository grew about 235 MiB a day on an idle site.** At that rate its 3 GiB
+volume would have filled around 18 or 19 December. Time-based retention of 8 days holds up to 15 days.
+- **Hourly incrementals, about 6 MB each on disk.** Each one copied `mdl_task_log` whole: cron writes to it every
+  minute, and it's 16 MB raw and 1.7 MB stored. Its indexes and `pg_statistic` were copied whole too. On top of that
+  comes the backup's 1 MB manifest, which pgBackRest stores twice.
+- **WAL, about 3 MiB an hour:** one segment a minute (`archive_timeout`), mostly page images.
+- **Fix (`542e48a`):**
+  - pgBackRest's block incremental with bundling (`repo1-block`, `repo1-bundle`), so an incremental stores only the
+    changed blocks of a changed file;
+  - `wal_compression: lz4` through Patroni.
+- **Proven in dev, 2026-12-06 evening.** Both settings apply by reload, with no Postgres restart.
+  - **Block incremental starts only with the next full backup.** A file the same size as in the previous backup keeps
+    that backup's block setting, and the setting can't change within a backup set (pgBackRest 2.56,
+    `src/info/manifest.c`). So take a full by hand right after the deploy, or the saving waits for the weekly full.
+  - After a full by hand, an hourly incremental stored 706 KiB instead of 3.2 MiB, about 3 MB on disk instead of 5.7.
+  - A paired restore (S12) from the new format passed the first time, in 3 min 33 s, with every check clean.
+  - **WAL compression didn't shrink the archive.** pgBackRest's own compression was already taking out the page
+    images: about 3 MiB an hour before and after. It stays on, because Postgres writes 32% less WAL.
+- **Live in test, 2026-12-06 19:42 PT:**
+  - `commit` run 47736850253 (Helm revision 7), with no restarts, then a full backup by hand;
+  - the first hourly incremental stored 512 KiB, where it was about 3.7 MiB;
+  - the 20:30 PT integrity check passed, `pgbackrest verify` included.
+- **Expected growth is now about 150 MiB a day,** about 75% of the volume at its peak. A day's measurements decide
+  whether test's repository still needs to grow.
+- **`backup-integrity.sh` checks the repository's space:** it fails above 80% used (`MAX_REPO_USED_PERCENT`), and
+  doesn't depend on metrics. The chart's `PostgresStorageFilling` alert matches the repository's PVC too. Whether the
+  platform reports that volume's usage wasn't checked: we have no access to the metrics API.
+
+**Set B step 8: test's copy deleted from dev (S16), 2026-12-06, 20:18 to 20:22 PT.**
+- **Removed:**
+  - the release, uninstalled;
+  - its four PVCs (23 GiB), the backup PVC included;
+  - the Secrets and ConfigMaps that Helm keeps, deleted by hand.
+- **Left on purpose:** the GitHub deploy account and the ELM mock's NetworkPolicy. Neither holds data.
+- Legacy dev was unchanged before and after. The deletion is dated in the window log.
 
 ## 1. Summary
 
@@ -2920,6 +2964,15 @@ created with `--internal`, so it has no route to the internet.
   - **When (owner, 2026-11-30):** the load test gates **prod's window**, not Pass C or test's window. Platform Services
     is backlogged (the prod quota request of 2026-11-25 was still waiting on 2026-11-30), and test's users are a handful
     of course developers. Booked by email the same day, asking whether in-namespace traffic needs a slot at all.
+  - **Owner, 2026-12-06: prod launches without the formal load test.** Real peak is about 50 concurrent users, a course
+    page on the copy of test's data loaded in 1.40 s against legacy's 2.54 s, and Platform Services hasn't answered
+    the booking. In its
+    place, prod's window still needs:
+    - Pass C for prod's page timings at least as good as legacy prod's;
+    - the new stack within the memory condition (§11.1);
+    - a watch on PHP-FPM's queue and slow responses in the first days.
+
+    The full load test still runs once Platform Services books it.
 - **Pass C: production-scale acceptance, once per target: test first, then prod (J3).**
   - **S16 gate first, before any of the target's data is loaded:** `access-diff.sh <target> 950003-dev` is clear, or
     each name it reports is confirmed or paused.
@@ -3066,9 +3119,13 @@ changed from the plan below:
 ## 11. Phase 4: 950003-prod
 
 ### 11.1 Before the window
-- **Submit the D1 temporary quota request early.** The
-  [draft](quota-request-950003-prod-temporary.md) asks for 4 → 7 cores and 96 → 144 GiB, until decommission, with three
-  Postgres instances and no restore drill in prod (G3). Update it with Pass A's admitted numbers if they're available.
+- **D1 temporary quota: approved and applied 2026-11-30.** Prod has 7 cores and 144 GiB of storage until decommission
+  ([request](quota-request-950003-prod-temporary.md)), with three Postgres instances and no restore drill in prod (G3).
+  Memory stays at 32 GiB of requests.
+  - **Platform Services' condition:** legacy and the new stack together must actually use no more than 32 GiB of
+    memory during the overlap.
+  - With legacy cron at 0, legacy prod uses about 17 GiB, so the new stack has about 13 GiB. That's a pass figure in
+    Pass C for prod. Test's new stack used 1.0 GiB idle (2026-12-06).
 - **ELM contact (Q19):** the owner. Before the window, confirm with ELM how received completions can be checked.
 - **Tell the admins** that site-level administration is frozen for the bail-out window (Q20).
 - **Tell learners** and agree the window (from 17:00 Pacific, K2), including the nightly backup pause at 02:30 (J1).
@@ -3080,9 +3137,12 @@ changed from the plan below:
 - **The cron heartbeat fix in the chart** (`cron.maxTickSeconds`, `cef4ea2` or later). Without it, a cron run longer
   than about 12 minutes is killed mid-task (test's bail-out night 1, 2026-12-04, §0.14). Proven in dev and live in test
   since 2026-12-04; prod takes it with its own deploy.
+- **The backup settings in the chart** (`542e48a` or later: block incremental, `wal_compression`), and **a full backup
+  by hand right after prod's install**, so block incremental starts at once (§0.14, 2026-12-06). Live in test since
+  2026-12-06. The ops image needs the repository space check in `backup-integrity.sh` (2026-12-06) or later.
 - Build the prod recovery package (S8), and pass Pass C for prod (J3).
-- **The load test passed** (§9 "Performance acceptance"; booked with Platform Services), and prod's temporary quota (D1)
-  in place.
+- **No formal load test before prod's window** (owner, 2026-12-06; §9 "Performance acceptance" for what replaces it).
+  Prod's temporary quota (D1) is in place.
 - Provision and verify prod's static fence page (S13; scaled to 0 as of 2026-11-25).
 - Deploy the new stack in its smallest shape with the **prod image (`.04`)**, `install=false`, `outbound=off`, `cron=off`.
   Pre-copy the referenced files.
@@ -3572,6 +3632,10 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-03 | Test's window brought forward to Thursday 3 December, from the late morning Pacific; test's pre-copy skipped (the window's copy takes about 1.5 minutes) | Owner |
 | 2026-12-03 | **Prod's E7 moves into prod's own window** (no prod downtime on 3 December). Test and prod differ by `local_githubsync` until then, which doesn't affect `.mbz` courses (the plugin has no backup or restore code) | Owner |
 | 2026-12-03 | Test's window: CP1, CP2 and CP3 go; the backup space fix (`9f80c6f`) built and deployed in the window with only the ops digest changed; **commit** at 22:35Z | Owner |
+| 2026-11-30 (recorded 2026-12-06) | Prod's temporary quota (D1) approved and applied: 7 cores, 144 GiB storage, memory unchanged at 32 GiB. Platform Services' condition: both stacks' actual memory fits 32 GiB in the overlap (§11.1) | Platform Services, owner |
+| 2026-12-06 | **Prod launches without the formal load test** (§9 "Performance acceptance"); prod's window proposed for Thursday 10 December from 17:00 PT | Owner |
+| 2026-12-06 | Block incremental and `wal_compression` proven in dev, then deployed to test with a full backup by hand right after, rather than waiting for the weekly full (§0.14) | Owner |
+| 2026-12-06 | Set B step 8: test's copy deleted from dev (S16) | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
