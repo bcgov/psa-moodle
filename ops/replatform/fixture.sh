@@ -126,22 +126,67 @@ check_package() {  # <package> (its source namespace is checked by render)
 }
 # Not a full allowlist (the account that loads it can't write outside its own database: Set A drill 5), but a dump
 # that tries is refused before it gets near Galera. Row data (INSERT lines) is never scanned or printed.
+#
+# Triggers (prod's dump has one, trg_log_completion_criteria_delete): dev's Galera logs binary (log_bin=1,
+# log_bin_trust_function_creators=0), so an account without SUPER can't create one (error 1419). Each trigger block
+# (`DELIMITER ;;` to `DELIMITER ;`, with the SET lines around it) is taken out of the load and created afterwards by the
+# administrator, with the fixture's account as its definer. mariadb-dump brackets a trigger made under another database
+# collation with `ALTER DATABASE \`<source>\` CHARACTER SET .. COLLATE .. ;` lines (prod's name `moodle`, which in dev is
+# legacy dev's own database): those are allowed only right around a trigger block, and never sent to Galera.
+# Refused here: any other ALTER DATABASE, a block that isn't exactly one trigger (a routine or event), and a trigger
+# whose text qualifies a name with anything but OLD or NEW (it could reach another database as the administrator).
+ALTER_DB_RE='^ALTER DATABASE `[^`]+` CHARACTER SET [A-Za-z0-9_]+ COLLATE [A-Za-z0-9_]+ ;$'
+DUMP_TRIGGER_SQL="$WORK/dump.triggers.sql"
+split_triggers() {  # stdin: the dump's lines without INSERTs. stdout: the rest; trigger blocks to $1; problems to $2
+  awk -v trig="$1" -v err="$2" -v alter_re="$ALTER_DB_RE" '
+    function flush(  i) { for (i = 1; i <= ns; i++) print sets[i]; ns = 0 }
+    function problem(m) { print m > err; bad = 1 }
+    function check_block(  b) {
+      b = body
+      if (gsub(/\/\*!50003 CREATE\*\//, "", b) != 1 || b !~ /^ *\/\*!50017 DEFINER=`[^`]*`@`[^`]*`\*\/ \/\*!50003 TRIGGER (`[^`]+`|[A-Za-z0-9_$]+)(\.(`[^`]+`|[A-Za-z0-9_$]+))? /)
+        { problem("a DELIMITER block that is not exactly one trigger (a routine or event?)"); return }
+      sub(/^ *\/\*!50017 DEFINER=`[^`]*`@`[^`]*`\*\//, "", b)
+      gsub(/'\''([^'\''\\]|\\.)*'\''/, "", b)                       # string literals
+      gsub(/(^|[^A-Za-z0-9_$`])[Oo][Ll][Dd]\.|(^|[^A-Za-z0-9_$`])[Nn][Ee][Ww]\./, " ", b)
+      if (b ~ /`[^`]+`[ ]*\.|(^|[^A-Za-z0-9_$`.])[A-Za-z_][A-Za-z0-9_$]*[ ]*\./)
+        problem("a trigger qualifies a name with something other than OLD or NEW (another database?)")
+    }
+    {
+      line = $0; isalter = (line ~ alter_re); isset = (line ~ /^\/\*!50003 SET [^;]*\*\/ ;$/)
+      if (st == 1) { print line > trig; if (line == "DELIMITER ;") { check_block(); st = 2 } else body = body " " line; next }
+      if (line == "DELIMITER ;;") {
+        for (i = 1; i <= ns; i++) print sets[i] > trig; ns = 0
+        print line > trig; st = 1; body = ""; pending = 0; next
+      }
+      if (st == 2) { if (isset) { print line > trig; next } st = 0; if (isalter) next }
+      if (isalter) { if (pending) problem("ALTER DATABASE outside a trigger block"); pending = 1; flush(); next }
+      if (isset) { sets[++ns] = line; next }
+      if (pending) { problem("ALTER DATABASE outside a trigger block"); pending = 0 }
+      flush(); print line
+    }
+    END { if (st == 1) problem("a DELIMITER block without its end"); if (pending) problem("ALTER DATABASE outside a trigger block"); flush() }'
+}
 DUMP_TABLES="$WORK/dump.tables"
-check_dump() {  # <dump.sql.gz>: sets DUMP_SUM DUMP_BYTES DUMP_TRIGGERS
+check_dump() {  # <dump.sql.gz>: sets DUMP_SUM DUMP_BYTES DUMP_TRIGGERS; writes the trigger blocks to $DUMP_TRIGGER_SQL
   local d=$1 last bad
   [ -f "$d" ] || die "no dump at $d"
   gzip -t "$d" 2>/dev/null || die "dump $d: not a complete gzip file"
   last=$(gzip -dc "$d" | awk 'NF {l = $0} END {print l}')
   [[ "$last" == "-- Dump completed on "* ]] || die "dump $d: no '-- Dump completed' footer, so it may be incomplete"
-  bad=$(gzip -dc "$d" | grep -v '^INSERT INTO ' | grep -ciE '^[[:space:]]*(USE|GRANT|REVOKE|INSTALL|UNINSTALL|FLUSH|PURGE|SHUTDOWN|KILL|(CREATE|DROP|ALTER)[[:space:]]+(DATABASE|SCHEMA|USER|SERVER|ROLE)|RENAME[[:space:]]+USER|SET[[:space:]]+(PASSWORD|GLOBAL|ROLE|DEFAULT[[:space:]]+ROLE)|CHANGE[[:space:]]+MASTER|LOAD[[:space:]]+DATA)([[:space:]]|;|$)' || true)
+  : > "$DUMP_TRIGGER_SQL"; : > "$WORK/dump.problems"
+  gzip -dc "$d" | grep -v '^INSERT INTO ' | split_triggers "$DUMP_TRIGGER_SQL" "$WORK/dump.problems" > "$WORK/dump.rest"
+  [ ! -s "$WORK/dump.problems" ] || die "dump $d: $(sort -u "$WORK/dump.problems" | paste -sd ';' -)"
+  bad=$(grep -ciE '^[[:space:]]*(USE|GRANT|REVOKE|INSTALL|UNINSTALL|FLUSH|PURGE|SHUTDOWN|KILL|(CREATE|DROP|ALTER)[[:space:]]+(DATABASE|SCHEMA|USER|SERVER|ROLE)|RENAME[[:space:]]+USER|SET[[:space:]]+(PASSWORD|GLOBAL|ROLE|DEFAULT[[:space:]]+ROLE)|CHANGE[[:space:]]+MASTER|LOAD[[:space:]]+DATA)([[:space:]]|;|$)' "$WORK/dump.rest" || true)
   [ "$bad" = 0 ] || die "dump $d: $bad statement(s) reach outside its own database (USE, CREATE DATABASE, GRANT, ...)"
   gzip -dc "$d" | sed -n 's/^CREATE TABLE `\([A-Za-z0-9_]*\)` (.*/\1/p' | LC_ALL=C sort > "$DUMP_TABLES"
   [ -s "$DUMP_TABLES" ] || die "dump $d creates no tables"
   [ "$(wc -l < "$DUMP_TABLES")" = "$(LC_ALL=C sort -u "$DUMP_TABLES" | wc -l)" ] || die "dump $d creates a table twice"
   DUMP_TRIGGERS=$(gzip -dc "$d" | grep -v '^INSERT INTO ' | grep -cE '^/\*!50003 CREATE\*/ .*TRIGGER' || true)
+  [ "$(grep -c '^DELIMITER ;;$' "$DUMP_TRIGGER_SQL" || true)" = "$DUMP_TRIGGERS" ] \
+    || die "dump $d: $DUMP_TRIGGERS trigger(s) but $(grep -c '^DELIMITER ;;$' "$DUMP_TRIGGER_SQL" || true) trigger block(s)"
   DUMP_BYTES=$(gzip -dc "$d" | wc -c | tr -d ' ')
   DUMP_SUM=$(shasum -a 256 "$d" | cut -d' ' -f1)
-  echo "ok    dump $(basename "$d"): footer, nothing outside its database, $(grep -c . "$DUMP_TABLES") tables, $DUMP_TRIGGERS trigger(s), $((DUMP_BYTES / 1048576)) MiB"
+  echo "ok    dump $(basename "$d"): footer, nothing outside its database, $(grep -c . "$DUMP_TABLES") tables, $DUMP_TRIGGERS trigger(s) (created by the administrator), $((DUMP_BYTES / 1048576)) MiB"
 }
 check_files() {  # <offsite-copy dest>: sets FILES_BYTES
   local f=$1 parts sums p
@@ -351,6 +396,10 @@ phase_objects() {  # <render file>
 # which can't create one for root (Set A drill 5: DEFINER=root is refused). Test's dump has none; prod's has a trigger.
 # shellcheck disable=SC2016  # sed, in the pod
 DEFINERS='/^INSERT INTO /!{s#/\*!50[0-9]{3} DEFINER=`[^`]*`@`[^`]*`( SQL SECURITY [A-Z]+)? *\*/ ?##g;s#^CREATE DEFINER=`[^`]*`@`[^`]*` #CREATE #}'
+# The trigger blocks and the ALTER DATABASE lines around them never reach the loading account (check_dump allowed them
+# only there): the administrator creates the triggers afterwards, from check_dump's copy of the blocks.
+# shellcheck disable=SC2016  # sed, in the pod
+NO_TRIGGERS='/^DELIMITER ;;$/,/^DELIMITER ;$/d;/^ALTER DATABASE `[^`]+` CHARACTER SET [A-Za-z0-9_]+ COLLATE [A-Za-z0-9_]+ ;$/d'
 phase_db() {
   local tag pw got n
   log "3. database: $LT_DB on $TARGET, as its own account"
@@ -382,10 +431,17 @@ SQL
       printf '[client]\nuser=%s\npassword=%s\n' "$LT_APP_USER" "$pw" | put_file /tmp/fx-load.cnf
       rm -f "$WORK/pw"; pw=""
       local start=$SECONDS
-      _exec bash -o pipefail -c 'gzip -dc /tmp/fx-dump.sql.gz | sed -E "$2" | mariadb --defaults-extra-file=/tmp/fx-load.cnf --database="$1"' \
-        bash "$LT_DB" "$DEFINERS" || die "LOAD FAILED after $((SECONDS - start)) s: delete the fixture, then build again"
+      _exec bash -o pipefail -c 'gzip -dc /tmp/fx-dump.sql.gz | sed -E -e "$2" -e "$3" | mariadb --defaults-extra-file=/tmp/fx-load.cnf --database="$1"' \
+        bash "$LT_DB" "$DEFINERS" "$NO_TRIGGERS" || die "LOAD FAILED after $((SECONDS - start)) s: delete the fixture, then build again"
       target_rm /tmp/fx-dump.sql.gz; target_rm /tmp/fx-load.cnf
-      echo "   loaded in $((SECONDS - start)) s" ;;
+      echo "   loaded in $((SECONDS - start)) s"
+      if [ "$DUMP_TRIGGERS" -gt 0 ]; then
+        # As the administrator (dev's binary log refuses the account, error 1419), defined for the fixture's account, so
+        # each runs with its privileges only. check_dump refused any trigger naming another database.
+        sed -E "s#/\\*!50017 DEFINER=\`[^\`]*\`@\`[^\`]*\`\\*/#/*!50017 DEFINER=\`$LT_APP_USER\`@\`%\`*/#" "$DUMP_TRIGGER_SQL" \
+          | admin_sql --database="$LT_DB" || die "TRIGGERS FAILED: delete the fixture, then build again"
+        echo "   $DUMP_TRIGGERS trigger(s) created by the administrator, defined for $LT_APP_USER"
+      fi ;;
     "$TAG dump=${DUMP_SUM:0:16} state=loaded")
       oc get secret "$SECRET" -n "$NS" -o name >/dev/null || die "$LT_DB is loaded but secret/$SECRET is missing: delete the fixture first"
       echo "   $LT_DB is already loaded from this dump" ;;

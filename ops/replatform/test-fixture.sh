@@ -304,7 +304,10 @@ echo "== setup: MariaDB 10.6.20 ($C), the volumes' stand-in ($V, Debian trixie),
 openssl rand -hex 16 > "$RP_LOCAL_PASS_FILE"
 printf 'MARIADB_ROOT_PASSWORD=%s\n' "$(cat "$RP_LOCAL_PASS_FILE")" > "$W/db.env"
 podman network create "$NET" >/dev/null
-podman run -d --name "$C" --platform linux/arm64 --env-file "$W/db.env" "$IMG" >/dev/null
+# As dev's Galera (2026-12-07: log_bin=1, log_bin_trust_function_creators=0): an account without SUPER can't create a
+# trigger (error 1419), so the fixture's account can't load prod's.
+podman run -d --name "$C" --platform linux/arm64 --env-file "$W/db.env" "$IMG" \
+  --log-bin=mysql-bin --server-id=1 --log-bin-trust-function-creators=0 >/dev/null
 podman run -d --name "$V" --platform linux/arm64 --entrypoint sleep "$VOL_IMAGE" infinity >/dev/null
 podman run -d --name "$REG" --network "$NET" "$REGISTRY_IMAGE" >/dev/null
 in_vol mkdir -p /fx/code /fx/data; in_vol chmod 0777 /fx/code /fx/data
@@ -330,18 +333,32 @@ INSERT INTO srcfx.config VALUES (1, 'version', '2024100711.03'), (2, 'wwwroot', 
 CREATE TABLE srcfx.course (id INT PRIMARY KEY, fullname VARCHAR(128));
 INSERT INTO srcfx.course VALUES (1, 'Site'), (2, 'A course on test');
 CREATE TABLE srcfx.course_log (id INT AUTO_INCREMENT PRIMARY KEY, courseid INT);
+CREATE DATABASE srcr;
+CREATE TABLE srcr.t (id INT PRIMARY KEY);
+CREATE PROCEDURE srcr.p() SELECT 1;
 CREATE DATABASE srcq;
 CREATE TABLE srcq.course (id INT PRIMARY KEY);
 CREATE TRIGGER srcq.trg_q BEFORE DELETE ON srcq.course FOR EACH ROW INSERT INTO moodle.config (id, name) VALUES (OLD.id + 100, 'from a fixture');
 USE srcfx;
+-- As prod's: the trigger was created under another database collation, so mariadb-dump brackets it with
+-- ALTER DATABASE lines naming the source database.
+ALTER DATABASE srcfx CHARACTER SET latin1 COLLATE latin1_swedish_ci;
 CREATE TRIGGER trg_course_delete BEFORE DELETE ON course FOR EACH ROW INSERT INTO course_log (courseid) VALUES (OLD.id);
+ALTER DATABASE srcfx CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 SQL
 dump() { in_db mariadb-dump --defaults-extra-file=/tmp/t.cnf --single-transaction --quick --no-tablespaces --routines --triggers --events "$@"; }
-dump srcfx | gzip > "$W/dump.sql.gz"
+# Prod's dump names its source, `moodle`, in the lines around its trigger: in dev that is legacy dev's own database.
+dump srcfx | sed 's/^ALTER DATABASE `srcfx` /ALTER DATABASE `moodle` /' | gzip > "$W/dump.sql.gz"
+dump srcr | gzip > "$W/dump-routine.sql.gz"
+gzip -dc "$W/dump.sql.gz" | awk '!d && /^DROP TABLE IF EXISTS/ {print "ALTER DATABASE `moodle` CHARACTER SET latin1 COLLATE latin1_swedish_ci ;"; d = 1} {print}' \
+  | gzip > "$W/dump-alter.sql.gz"
 dump --databases srcfx | gzip > "$W/dump-databases.sql.gz"
 dump srcq | gzip > "$W/dump-qualified.sql.gz"   # its trigger names srcq and legacy's moodle: the account must refuse it
 gzip -dc "$W/dump.sql.gz" | sed '$d' | sed '$d' | gzip > "$W/dump-short.sql.gz"
 holds "the dump carries a DEFINER=root trigger (as prod's does)" sh -c "gzip -dc '$W/dump.sql.gz' | grep -q 'DEFINER=\`root\`@\`localhost\`.*TRIGGER'"
+holds "...bracketed by two ALTER DATABASE \`moodle\` lines (as prod's is)" test "$(gzip -dc "$W/dump.sql.gz" | grep -c '^ALTER DATABASE `moodle` CHARACTER SET')" = 2
+holds "the routine dump carries a procedure" sh -c "gzip -dc '$W/dump-routine.sql.gz' | grep -q 'PROCEDURE'"
+MOODLE_CS=$(admin_sql -N -B -e "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'moodle'")
 make_files() {  # <dest> [skip-lang|skip-secret]: an offsite-copy.sh-shaped copy (parts, manifest, sums)
   local d=$1 s h c; s=$(mktemp -d "$W/src.XXXXXX"); mkdir -p "$d" "$s/secret/key" "$s/lang/en_local"
   for c in "a file" "another file"; do
@@ -438,6 +455,9 @@ says "SKIP  the dump and the files"; says "the cluster is ready; the dump and th
 holds "...and it changed nothing" test "$(mutations)" = 0
 expect fail "C17 ...but not without the dump's expected size" "$FX" check test "$W/pkg" - -; says "FX_DUMP_BYTES"
 expect fail "C18 ...and build never runs without its inputs" env FX_DUMP_BYTES=1 "$FX" build test "$W/pkg" - - --apply; says "only check runs without inputs"
+expect fail "C19 refuses an ALTER DATABASE that isn't around a trigger" "$FX" check test "$W/pkg" "$W/dump-alter.sql.gz" "$W/files"; says "ALTER DATABASE outside a trigger block"
+expect fail "C20 refuses a routine (only triggers are created for the account)" "$FX" check test "$W/pkg" "$W/dump-routine.sql.gz" "$W/files"; says "not exactly one trigger"
+expect fail "C21 refuses a trigger that names another database" "$FX" check test "$W/pkg" "$W/dump-qualified.sql.gz" "$W/files"; says "qualifies a name with something other than OLD or NEW"
 
 echo "== B: build"
 reset_ns; : > "$FAKE_OC/calls.log"; before=$(legacy_state)
@@ -445,8 +465,9 @@ expect pass "B1 build without --apply is a dry run" "$FX" build test "$W/pkg" "$
 holds "...no mutating oc call" test "$(mutations)" = 0
 holds "...no fixture database" test "$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'moodle_fx_test'")" = 0
 touch "$FAKE_OC/cron-ok"
-expect fail "B2a a dump whose trigger names other databases is refused by the fixture's account" "$FX" build test "$W/pkg" "$W/dump-qualified.sql.gz" "$W/files" --apply
-says "TRIGGER command denied to user 'moodle_fx_test'"; says "LOAD FAILED"
+expect fail "B2a a dump whose trigger names other databases is refused before Galera" "$FX" build test "$W/pkg" "$W/dump-qualified.sql.gz" "$W/files" --apply
+says "qualifies a name with something other than OLD or NEW"
+holds "...no fixture database" test "$(admin_sql -N -B -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'moodle_fx_test'")" = 0
 holds "...legacy's moodle untouched" test "$(legacy_state | grep -v '^moodle_fx_test$')" = "$before"
 expect pass "B2b delete clears the failed build" "$FX" delete test --apply; says "FIXTURE DELETED (S16)"
 holds "...nothing of it left" jqtrue "$FAKE_OC/objects.json" 'all(.items[]; (.metadata.labels["'"$LBL"'"] // "") == "")'
@@ -467,10 +488,17 @@ for c in php web cron; do
 done
 holds "moodle_fx_test holds the dump's tables, tagged loaded" test "$(admin_sql -N -B -e "SELECT CONCAT(SCHEMA_COMMENT, ' ', (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'moodle_fx_test'))
   FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'moodle_fx_test'")" = "psa-fixture target=test dump=$(shasum -a 256 "$W/dump.sql.gz" | cut -c1-16) state=loaded 3"
-holds "the trigger now belongs to the fixture's account (definer dropped)" test "$(admin_sql -N -B -e "SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'moodle_fx_test'")" = "moodle_fx_test@%"
+says "1 trigger(s) created by the administrator, defined for moodle_fx_test"
+holds "legacy's moodle keeps its character set: the dump's ALTER DATABASE \`moodle\` lines never ran" \
+  test "$(admin_sql -N -B -e "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'moodle'")" = "$MOODLE_CS"
+holds "the trigger now belongs to the fixture's account (created by the administrator for it)" test "$(admin_sql -N -B -e "SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'moodle_fx_test'")" = "moodle_fx_test@%"
 FXPW=$(jq -r '.items[] | select(.kind == "Secret" and .metadata.name == "fx-test-moodle-secrets") | .data["database-password"] | @base64d' "$FAKE_OC/objects.json")
 printf '[client]\nuser=moodle_fx_test\npassword=%s\n' "$FXPW" | in_db sh -c 'umask 077; cat > /tmp/fx.cnf'
 holds "the fixture's account reads its own database" in_db mariadb --defaults-extra-file=/tmp/fx.cnf -N -e "SELECT value FROM moodle_fx_test.config WHERE name = 'version'"
+holds "...the trigger fires for it (a delete logs a row; rolled back)" test "$(in_db mariadb --defaults-extra-file=/tmp/fx.cnf -N -B -e \
+  "START TRANSACTION; DELETE FROM moodle_fx_test.course WHERE id = 2; SELECT COUNT(*) FROM moodle_fx_test.course_log; ROLLBACK;")" = 1
+holds "...but the account itself can't create a trigger (error 1419, binary logging as in dev)" sh -c "podman exec -i '$C' mariadb --defaults-extra-file=/tmp/fx.cnf \
+  -e 'CREATE TRIGGER moodle_fx_test.trg_x BEFORE INSERT ON moodle_fx_test.course_log FOR EACH ROW SET NEW.courseid = NEW.courseid' 2>&1 | grep -q 'SUPER privilege and binary logging'"
 holds "...and can't read legacy's moodle" sh -c "! podman exec -i '$C' mariadb --defaults-extra-file=/tmp/fx.cnf -e 'SELECT * FROM moodle.config' 2>/dev/null"
 holds "...or create a database" sh -c "! podman exec -i '$C' mariadb --defaults-extra-file=/tmp/fx.cnf -e 'CREATE DATABASE fx_escape' 2>/dev/null"
 holds "the code volume equals the package's list" test "$(in_vol sh -c 'cd /fx/code && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum' | shasum -a 256)" = "$(shasum -a 256 < "$W/pkg/code/code.sha256")"
