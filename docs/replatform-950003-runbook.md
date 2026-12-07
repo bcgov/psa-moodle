@@ -5,8 +5,8 @@
 > [test-window-2026-12-03.md](test-window-2026-12-03.md)). Bail-out nights 1 to 3 passed, and the cron fix and the new
 > backup settings are live in test (§0.14). Test's copy is deleted from dev (S16), so Pass C for prod can start.
 > **Prod's window is proposed for Thursday 10 December from 17:00 PT,** without the formal load test (owner,
-> 2026-12-06, §16). Prod's E7 moved into prod's own window. Next: prod's deploy access, Pass C for prod, then the rest
-> of §11.1.
+> 2026-12-06, §16). Prod's E7 moved into prod's own window. Prod's deploy access is set up (2026-12-07, §0.14).
+> Next: Pass C for prod, then the rest of §11.1.
 >
 > **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
@@ -1205,6 +1205,29 @@ volume would have filled around 18 or 19 December. Time-based retention of 8 day
   - the Secrets and ConfigMaps that Helm keeps, deleted by hand.
 - **Left on purpose:** the GitHub deploy account and the ELM mock's NetworkPolicy. Neither holds data.
 - Legacy dev was unchanged before and after. The deletion is dated in the window log.
+
+**The pair-age check's false alarm, 2026-12-07.** Test's 09:00 PT check emailed "pair age unknown: the pgBackRest
+repository can't be read", and the platform's `KubeJobFailed` followed. The repository was fine. The list of backups
+had grown past 64 KiB (102 backups, 86 KB of JSON), and bash writes a here-string that large to a temporary file,
+which the check's read-only container can't create.
+- **Fixed in `27dca16`:** the script reads through pipes, and output that can't be parsed gets its own alert.
+  Reproduced and tested in the ops image with a read-only root.
+- **Deployed to test as helm rev 8** (owner-approved, 10:25 PT): only the ops image changed, in the integrity,
+  moodledata backup and pair-age CronJobs, which also brings in the space check (`8cb536b`). No pod restarted.
+  A pair-age run by hand reported the 02:30 PT pair usable. The failed Job was deleted to clear the platform's alert.
+- `pgbackrest-gate.sh` uses the same pattern. It works because the backup Job's filesystem is writable.
+
+**Prod's deploy access (step 3), 2026-12-07, owner-approved.** It matches test's and dev's:
+- **In `950003-prod`:** ServiceAccount `psa-moodle-deployer`, RoleBinding `psa-moodle-deployer-admin` (ClusterRole
+  `admin`, this namespace only) and token Secret `psa-moodle-deployer-token`. Checked: the token can create deployments
+  in prod and can't read test or dev. A names-only inventory before and after showed only the deployer's objects added
+  (its dockercfg Secret included).
+- **GitHub environment `950003-prod`:** the owner as the only required reviewer, deployments from `main` only.
+  - Secrets: `OPENSHIFT_SERVER` and `OPENSHIFT_TOKEN`.
+  - Variables: `NAMESPACE`; `ALERT_TO` and `ROUTE_ALLOWED_SOURCES`, copied from `950003-test`; `REVIEWER_ADMINS=2`, to
+    be confirmed against prod's data in Pass C; `FENCE_SERVICE=maintenance-message`, a Service that exists in prod.
+  - `PUBLIC_WWWROOT` waits for Pass C, which reads which host legacy prod's Moodle uses.
+- **Undo:** delete the three objects, and the GitHub environment.
 
 ## 1. Summary
 
@@ -3636,6 +3659,8 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-06 | **Prod launches without the formal load test** (§9 "Performance acceptance"); prod's window proposed for Thursday 10 December from 17:00 PT | Owner |
 | 2026-12-06 | Block incremental and `wal_compression` proven in dev, then deployed to test with a full backup by hand right after, rather than waiting for the weekly full (§0.14) | Owner |
 | 2026-12-06 | Set B step 8: test's copy deleted from dev (S16) | Owner |
+| 2026-12-07 | The pair-age fix and the repository space check deployed to test (ops image only, helm rev 8) | Owner |
+| 2026-12-07 | Prod's deploy access: `psa-moodle-deployer` in `950003-prod`, and GitHub environment `950003-prod` with the owner as required reviewer | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
