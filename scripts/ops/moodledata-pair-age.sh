@@ -18,8 +18,14 @@ send() {  # send <recipients> <subject> <body>
   command -v alert.sh >/dev/null && [ -n "$1" ] && ALERT_TO="$1" alert.sh "psa-moodle moodledata backup: $2" "$3" || true
 }
 
-if ! info=$(eval "$PGBACKREST_INFO_CMD" 2>/dev/null) || ! labels=$(jq -r '.[0].backup[]?.label' <<< "$info" 2>/dev/null); then
+# Pipes, not here-strings: bash writes a here-string over 64 KiB to a temp file, and this pod's filesystem is read-only
+# (2026-12-07: the repository's info grew past 64 KiB and the check alerted "can't be read" with the repository fine).
+if ! info=$(eval "$PGBACKREST_INFO_CMD" 2>/dev/null); then
   send "${ALERT_TO:-}" "pair age unknown: the pgBackRest repository can't be read" "pgbackrest info failed; check the repo host."
+  exit 1
+fi
+if ! labels=$(printf '%s' "$info" | jq -r '.[0].backup[]?.label' 2>&1); then
+  send "${ALERT_TO:-}" "pair age unknown: pgbackrest info's output can't be parsed" "jq: $(printf '%s' "$labels" | head -3)"
   exit 1
 fi
 
@@ -29,8 +35,8 @@ for s in $(ls -1 "$SETS" 2>/dev/null | sort -r); do
   [ -f "$SETS/$s/FILES-ONLY" ] && continue
   [ -f "$SETS/$s/DAMAGED" ] && continue
   b=$(jq -r '.database.base_backup // empty' "$SETS/$s/manifest.json")
-  grep -qxF "$b" <<< "$labels" || continue
-  ts=$(sed -E 's/^rp-set-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z.*/\1-\2-\3T\4:\5:\6Z/' <<< "$s")
+  printf '%s\n' "$labels" | grep -xF -- "$b" > /dev/null || continue   # not -q: an early exit is a SIGPIPE under pipefail
+  ts=$(printf '%s\n' "$s" | sed -E 's/^rp-set-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z.*/\1-\2-\3T\4:\5:\6Z/')
   age=$(( now - $(jq -rn --arg t "$ts" '$t | fromdateiso8601') ))
   usable=$s; break
 done
