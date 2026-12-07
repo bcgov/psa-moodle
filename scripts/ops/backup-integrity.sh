@@ -25,6 +25,7 @@ set -euo pipefail
 : "${MAX_FULL_BACKUP_AGE_HOURS:=30}"   # alert if no full backup in N hours (950003: weekly fulls, so 192)
 : "${MAX_DAILY_BACKUP_AGE_HOURS:=30}"  # alert if no full or differential backup in N hours (daily differentials)
 : "${MAX_ANY_BACKUP_AGE_HOURS:=6}"     # alert if no backup of any type in N hours (hourly incrementals)
+: "${MAX_REPO_USED_PERCENT:=80}"       # alert if the pgBackRest repository volume is fuller than this
 
 # Canonical Moodle tables: must exist in every healthy DB. This is exactly the
 # list Warren flagged as missing from the April backups.
@@ -114,6 +115,13 @@ if [ -n "$NOT_OK" ]; then
   fail "pgBackRest reports non-ok backups: $NOT_OK"
 fi
 
+# Repository space. A full repository stops WAL archiving; WAL then fills the Postgres volume and Postgres stops.
+# The chart's PostgresStorageFilling alert covers this volume too, but through metrics; this check needs only the pod.
+REPO_USED="$(oc -n "$TARGET_NAMESPACE" exec "$REPO_POD" -c pgbackrest -- df -Pk /pgbackrest/repo1 | awk 'NR == 2 { sub("%", "", $5); print $5 }')"
+case "$REPO_USED" in ''|*[!0-9]*) fail "could not read the pgBackRest repository's space (df gave '${REPO_USED}')";; esac
+log "pgBackRest repository volume ${REPO_USED}% used (threshold ${MAX_REPO_USED_PERCENT}%)"
+[ "$REPO_USED" -le "$MAX_REPO_USED_PERCENT" ] || fail "pgBackRest repository volume is ${REPO_USED}% full (threshold ${MAX_REPO_USED_PERCENT}%): grow postgres.pgbackrest.repoStorage, or shorten retention"
+
 log "Running pgbackrest verify (this walks archives — can take a few minutes)"
 if ! oc -n "$TARGET_NAMESPACE" exec "$REPO_POD" -c pgbackrest -- pgbackrest --stanza=db verify ; then
   fail "pgbackrest verify reported checksum mismatch — repo is corrupted"
@@ -137,7 +145,7 @@ for t in "${NONZERO_TABLES[@]}"; do
   log "  $t: $n rows"
 done
 
-log "OK: pgBackRest repo healthy, last full ${AGE_HOURS}h ago, required tables present, canonical tables non-empty"
+log "OK: pgBackRest repo healthy (volume ${REPO_USED}% used), last full ${AGE_HOURS}h ago, required tables present, canonical tables non-empty"
 
 # Quiet on success — emailing every success would just train people to ignore
 # the channel. Job-completion stamping is via Kubernetes Job history.
