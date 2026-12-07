@@ -109,3 +109,18 @@ spec:
         # C8/J4: "time" keeps point-in-time recovery for retentionFull DAYS, so a nightly set's restore point stays
         # reachable; "count" keeps that many full backups.
         repo1-retention-full-type: {{ .Values.postgres.pgbackrest.retentionFullType | default "count" }}
+        {{- if .Values.postgres.pgbackrest.blockIncremental }}
+        # Store only the changed blocks of a changed file (pgBackRest 2.46+; needs bundling). Without it an hourly
+        # incremental copied mdl_task_log whole, about 6 MiB an hour on an idle site (950003-test, 2026-12-06).
+        repo1-bundle: "y"
+        repo1-block: "y"
+        {{- end }}
+
+  {{- with .Values.postgres.parameters }}
+  # Postgres settings through Patroni's dynamic configuration (applied by reload where Postgres allows).
+  patroni:
+    dynamicConfiguration:
+      postgresql:
+        parameters:
+          {{- toYaml . | nindent 10 }}
+  {{- end }}

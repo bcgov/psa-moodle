@@ -142,6 +142,10 @@ postgres:
   shutdown: false
   # Crunchy's PostgresCluster CR.
   postgresVersion: 15
+  # Postgres settings, through Patroni. wal_compression compresses the full-page images written after each checkpoint:
+  # they were nearly all of test's WAL (105,249 of them since the cutover, 2026-12-06).
+  parameters:
+    wal_compression: lz4
   # Operator's default Postgres image; override only if BC Gov mirrors it.
   image: ""
   instances:
@@ -168,6 +172,8 @@ postgres:
     # Retention: N full backups before old ones are pruned.
     retentionFull: 7
     retentionFullType: count       # "time": retentionFull is days of point-in-time recovery (C8, J4)
+    # Block incremental with bundling: an incremental stores the changed blocks of a changed file, not the whole file.
+    blockIncremental: true
     differentialSchedule: ""       # e.g. "0 1 * * 1-6" with a weekly full (C8)
     # Schedules (cron): full once a day, incrementals hourly.
     fullSchedule: "0 2 * * *"
