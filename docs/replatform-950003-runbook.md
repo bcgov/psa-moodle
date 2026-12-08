@@ -4,16 +4,19 @@
 > legacy test is frozen and running for the bail-out window, which closes after Tuesday 8 December (§10;
 > [test-window-2026-12-03.md](test-window-2026-12-03.md)). Bail-out nights 1 to 3 passed, and the cron fix and the new
 > backup settings are live in test (§0.14). Test's copy is deleted from dev (S16), so Pass C for prod can start.
-> **Prod's window is proposed for Thursday 10 December from 17:00 PT,** without the formal load test (owner,
-> 2026-12-06, §16). Prod's E7 moved into prod's own window. Prod's deploy access is set up (2026-12-07, §0.14).
-> **Pass C for prod is under way (2026-12-07, §0.14):**
+> **Prod's window is Wednesday 9 December from 15:00 PT** (owner, 2026-12-08, §16), without the formal load test
+> (2026-12-06) and with the four remaining drills deferred (§9). Prod's E7 moved into prod's own window. Prod's deploy
+> access is set up (2026-12-07, §0.14).
+> **Pass C for prod is done (2026-12-07, §0.14):**
 > - prod's read-only copy is taken, and prod's fixture is built and restart-proven in dev;
 > - the copy on prod's build passed acceptance, with timings at least as good as prod's;
 > - the largest `.mbz` restored;
 > - the return into prod's fixture is rehearsed and committed;
 > - the fixture is deleted, and S12's paired restore of the copy passed.
 >
-> Next: delete the copy (S16), then the rest of §11.1.
+> The copy stays in dev for the deferred backup-pause and Valkey drills, then is deleted (S16). Test's nightly set failed
+> to publish on 2026-12-08 (the backup gate's argument size); fixed in `efc52fc` and live in test (§0.14). Next: the
+> rest of §11.1.
 >
 > **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
@@ -1391,6 +1394,23 @@ All in dev.
     - It coincided with a 113 MiB dump into the pod's `/tmp`; the same dump 20 minutes later caused nothing.
     - Everything after it passed. Consider streaming the return's dump (§14.1) straight to the operator's machine.
 - The copy keeps the S12 markers (a synthetic user, marker files, a custom string) until it is deleted.
+
+**Test's nightly set not published, 2026-12-08: the backup gate's argument size.** The 02:30 PT run paused for 9 s,
+reopened and copied, then waited 30 minutes for the database gate and stopped: "database gate not met within 1800s
+(gate error): set not published; previous set kept". The platform's `KubeJobFailed` followed.
+- **Cause:** `pgbackrest-gate.sh` passed the list of archived WAL files (6,958 segments, 173,950 bytes) and the
+  `pgbackrest info` JSON (109,408 bytes, 127 backups) to jq as single arguments. Linux refuses one over 128 KiB, so jq
+  exited 126 on every try; the caller discarded the message as "gate error".
+  - Crunchy's `archive_timeout` of one minute archives up to 1,440 segments a day on an idle site, so a new repository
+    reaches the limit in about 4 days.
+  - Neither the drills nor dev would have found it: their repositories never grow that long.
+- **Behaved as designed:** the site reopened at once, nothing was published, the previous set was kept, WAL archiving
+  stayed healthy, and the alert fired.
+- **Fixed in `efc52fc`:** the gate reads through pipes (and no here-strings), and the alert carries the gate's own error.
+  Tested in the ops image on generated repositories: the same verdicts as before for every case, and a pass where the
+  old gate exits 126, also with a read-only root.
+- **Deployed to test as helm rev 9** (owner-approved, 11:23 PT): only the ops image, on the three backup CronJobs; no
+  pod restarted. The failed Job was deleted after its log was saved. Prod takes the same ops digest.
 
 ## 1. Summary
 
@@ -3249,10 +3269,10 @@ PHP or Galera down, and backup-pause or cache faults.
 | Two soak nights (K1) | Passed | Pass C's first two 02:30 pauses: night 1 a 94 s pause (the first set), night 2 a 9 s pause (no new files), both published (§0.14) | test |
 | The soak's extras | Partly done: one alert fired on purpose and received; a pgBackRest full by hand; every scheduled task once (one expected outbound failure) | Set B step 7, 2026-12-03 (§0.14). The 48 hours of metrics are read in the console; rotation to 8 sets is with the backup-pause drills | test, rest prod |
 | **Test's window** | **Committed 2026-12-03 at 22:35Z** | [test-window-2026-12-03.md](test-window-2026-12-03.md) | n/a |
-| Abandoned-return scenarios (V504, V601–V605): legacy PHP down, Galera unreachable, a long request, ELM | Not run | | prod |
-| Backup-pause edge cases (V801–V804), rotation and capacity | Not run | | prod |
-| Valkey and session faults under traffic (V1301, V1304, V1506) | Not run | | prod |
-| Pass B-HA (failover, evictions) and the load test | Not run | Platform Services' slot | prod |
+| Abandoned-return scenarios (V504, V601–V605): legacy PHP down, Galera unreachable, a long request, ELM | **Deferred** past prod's window (owner, 2026-12-08) | Needs a return and a broken legacy at once. The return itself passed twice on real data; the required tier of abandoning is infrastructure only. Exposure: ELM reconciliation done live | prod |
+| Backup-pause edge cases (V801–V804), rotation and capacity | **Deferred** to prod's bail-out window, on prod's copy in dev (owner, 2026-12-08) | Test's real nights cover the normal path; on 2026-12-08 a real unmet gate behaved as designed (site reopened, nothing published, previous set kept, alert). Test rotates first, about 11 December | prod |
+| Valkey and session faults under traffic (V1301, V1304, V1506) | **Deferred** to prod's bail-out window, on prod's copy in dev (owner, 2026-12-08) | Sessions are in Postgres and Valkey is cache only (V1201); staleness proven locally on the exact build. Exposure: stale reads until a purge (§13.5) | prod |
+| Pass B-HA (failover, evictions) and the load test | **Deferred** past prod's window (owner, 2026-12-08; the load test waived 2026-12-06) | Platform Services' slot. A one-instance copy recovered unaided in 17 s from a replaced pod, and its S12 restore crossed the timeline switch (2026-12-07); prod runs 3 instances | prod |
 
 **Set A's notes (2026-11-30 to 12-01)**, for every later window:
 - **Drain before E2.** In drill 1, cron went to 0 before the drain finished, and one scheduled task was killed; Moodle
@@ -3335,6 +3355,10 @@ changed from the plan below:
 - Build the prod recovery package (S8), and pass Pass C for prod (J3).
 - **No formal load test before prod's window** (owner, 2026-12-06; §9 "Performance acceptance" for what replaces it).
   Prod's temporary quota (D1) is in place.
+- **The ops image with the backup gate fix (`efc52fc`) or later.** Earlier images can't publish a nightly set once the
+  WAL list passes 128 KiB, about 4 days after install (§0.14, 2026-12-08). Prod takes the ops digest test runs.
+- **The deferred drills (owner, 2026-12-08):** none runs before prod's window. The backup-pause and Valkey drills run on
+  prod's copy in dev during prod's bail-out window; abandonment and Pass B-HA wait (§9).
 - Provision and verify prod's static fence page (S13; scaled to 0 as of 2026-11-25).
 - Deploy the new stack in its smallest shape with the **prod image (`.04`)**, `install=false`, `outbound=off`, `cron=off`.
   Pre-copy the referenced files.
@@ -3834,6 +3858,9 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-07 | Pass C for prod: S16's one flagged account confirmed; `PUBLIC_WWWROOT=https://learning.gww.gov.bc.ca`; dev's binary logs purged to 1 day on nodes 0, 1 and 3; the fixture's trigger support (`7447ecc`); prod's fixture built and restart-proven in dev | Owner |
 | 2026-12-07 | Pass C for prod: `dev-pass-c` on prod's build accepted ("close enough" on timings); the largest `.mbz` restored; dev's binary logs purged in full on all 5 nodes; the return rehearsed (blocks A to E, both go/no-gos) and committed into prod's fixture | Owner |
 | 2026-12-07 | Pass C for prod, step 6: prod's fixture deleted (S16); the S12 paired restore of the copy, from a set made on demand | Owner |
+| 2026-12-08 | The backup gate fix (`efc52fc`) deployed to test (ops image only, helm rev 9) | Owner |
+| 2026-12-08 | Prod's window starts at 15:00 PT, not K2's 17:00, with a notice to learners; latest abort: not at CP3 by 19:00 PT | Owner |
+| 2026-12-08 | **Prod's window moves to Wednesday 9 December from 15:00 PT, with the four remaining drills deferred** (§9): the backup-pause and Valkey drills run on prod's copy in dev during prod's bail-out window; abandonment and Pass B-HA wait | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
