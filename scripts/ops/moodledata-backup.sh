@@ -259,8 +259,13 @@ newgaps=$(minus "$STAGE/source-gaps.txt" "$known" | wc -l | tr -d ' ')
 
 # ---- 9. database gate (V804, V1002) -----------------------------------------------------------------------------------------
 gate_start=$SECONDS
+gate_err="$DEST/incoming/.gate-err-$RUN_ID"
 while :; do
-  verdict=$(pgbackrest-gate.sh "$sysid" "$rp_lsn" "$need_wal" "$segsize" 2>/dev/null || echo "wait gate error")
+  # A gate that fails outright (not a "wait") is retried like one, but its last error line goes into the alert:
+  # "gate error" alone hid test's 2026-12-08 failure.
+  verdict=$(pgbackrest-gate.sh "$sysid" "$rp_lsn" "$need_wal" "$segsize" 2>"$gate_err") \
+    || verdict="wait gate error (exit $?: $(tail -1 "$gate_err" 2>/dev/null | cut -c1-200))"
+  rm -f "$gate_err"
   case "$verdict" in
     ok*) break ;;
     fail*) die "database gate: ${verdict#fail }: set not published; previous set kept" ;;

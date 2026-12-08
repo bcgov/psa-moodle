@@ -34,13 +34,17 @@ get_archive() { eval "$repo repo-get archive/$STANZA/$1/$2"; }
 say() { echo "$*"; exit 0; }
 
 [[ "$NEED" =~ ^[0-9A-F]{24}$ ]] || say "fail bad segment name $NEED"
+# The repository information and the archive listing grow with every backup and every WAL segment, so they reach jq
+# through pipes only: never as arguments (Linux refuses a single argument over 128 KiB: jq exits 126, "Argument list too
+# long", which stopped test's nightly set on 2026-12-08), and never as here-strings (bash writes one over 64 KiB to a
+# temporary file, which a read-only container can't create; the pair-age check, 2026-12-07).
 info=$(eval "$GATE_INFO_CMD" 2>/dev/null) || say "wait repository unreachable"
-jq -e 'type == "array" and length > 0' >/dev/null 2>&1 <<< "$info" || say "wait no repository information"
+printf '%s\n' "$info" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || say "wait no repository information"
 
 # 1. identity
-dbid=$(jq -r --arg s "$SYSID" '[.[0].db[]? | select((."system-id" | tostring) == $s) | .id] | max // empty' <<< "$info")
+dbid=$(printf '%s\n' "$info" | jq -r --arg s "$SYSID" '[.[0].db[]? | select((."system-id" | tostring) == $s) | .id] | max // empty')
 [ -n "$dbid" ] || say "fail the repository holds no database with system identifier $SYSID"
-archid=$(jq -r --argjson d "$dbid" '[.[0].archive[]? | select(.database.id == $d) | .id] | first // empty' <<< "$info")
+archid=$(printf '%s\n' "$info" | jq -r --argjson d "$dbid" '[.[0].archive[]? | select(.database.id == $d) | .id] | first // empty')
 [ -n "$archid" ] || say "wait no archive yet for database $dbid"
 
 # Timeline history of the needed segment's timeline: "<parent tli> <switch LSN> <reason>" per ancestor.
@@ -54,8 +58,9 @@ fi
 segs=$(eval "$GATE_LS_CMD $archid" 2>/dev/null | jq -r 'keys[]' | grep -oE '[0-9A-F]{24}-' | tr -d - | sort -u) \
   || say "wait archive listing failed"
 
-jq -n -r --argjson info "$info" --argjson dbid "$dbid" --arg lsn "$RP_LSN" --arg need "$NEED" --argjson segsize "$SEGSIZE" \
-      --arg hist "$hist" --arg segs "$segs" '
+# stdin: the repository information, then the segment list as one JSON string; read together as [$info, $segs].
+{ printf '%s\n' "$info"; printf '%s' "$segs" | jq -R -s .; } \
+| jq -s -r --argjson dbid "$dbid" --arg lsn "$RP_LSN" --arg need "$NEED" --argjson segsize "$SEGSIZE" --arg hist "$hist" '
   def hexnum: ascii_upcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 65 then $c - 55 else $c - 48 end));
   def lsnnum: split("/") | (.[0] | hexnum) * 4294967296 + (.[1] | hexnum);
   def per: 4294967296 / $segsize;
@@ -63,7 +68,8 @@ jq -n -r --argjson info "$info" --argjson dbid "$dbid" --arg lsn "$RP_LSN" --arg
   def hex8: . as $v | [range(7; -1; -1)] | map((($v / pow(16; .)) | floor) % 16)
             | map(if . < 10 then 48 + . else 55 + . end) | implode;
   def segname($tl; $n): ($tl | hex8) + ((($n / per) | floor) | hex8) + (($n % per) | hex8);
-  ($lsn | lsnnum) as $rp
+  . as [$info, $segs]
+  | ($lsn | lsnnum) as $rp
   | ($need[0:8] | hexnum) as $tl
   # ancestors: [{tl, switch}] from the history file, then the needed timeline itself (no switch)
   | ([$hist | split("\n")[] | select(length > 0) | split(" ") | {tl: (.[0] | tonumber), switch: (.[1] | lsnnum)}]
