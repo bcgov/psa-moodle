@@ -6,7 +6,13 @@
 > backup settings are live in test (§0.14). Test's copy is deleted from dev (S16), so Pass C for prod can start.
 > **Prod's window is proposed for Thursday 10 December from 17:00 PT,** without the formal load test (owner,
 > 2026-12-06, §16). Prod's E7 moved into prod's own window. Prod's deploy access is set up (2026-12-07, §0.14).
-> Next: Pass C for prod, then the rest of §11.1.
+> **Pass C for prod is under way (2026-12-07, §0.14):**
+> - prod's read-only copy is taken, and prod's fixture is built and restart-proven in dev;
+> - the copy on prod's build passed acceptance, with timings at least as good as prod's;
+> - the largest `.mbz` restored;
+> - the return into prod's fixture is rehearsed and committed.
+>
+> Next: S12's paired restore of the copy and S16, then the rest of §11.1.
 >
 > **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
@@ -1081,6 +1087,7 @@ its normal state before the 02:30 soak run.
   - Without it, the record stopped with an error but left an empty file.
   - The compare then reported all 511 tables as different. That failed closed.
   - Re-run with the variable, it matched (§14.3 now says so).
+  - Since 2026-12-07 a failed or short record writes nothing and exits 2 ("SHORT READ"); see prod's Pass C return.
   - Follow-up: write the record atomically, and have `compare` refuse an empty one.
 - **`return-guard.sh status`** needs `TARGET`, like its other commands.
 
@@ -1227,7 +1234,126 @@ which the check's read-only container can't create.
   - Variables: `NAMESPACE`; `ALERT_TO` and `ROUTE_ALLOWED_SOURCES`, copied from `950003-test`; `REVIEWER_ADMINS=2`, to
     be confirmed against prod's data in Pass C; `FENCE_SERVICE=maintenance-message`, a Service that exists in prod.
   - `PUBLIC_WWWROOT` waits for Pass C, which reads which host legacy prod's Moodle uses.
+  - *Both settled the same day; see the next entry.*
 - **Undo:** delete the three objects, and the GitHub environment.
+
+**Pass C for prod, the copy and the fixture, 2026-12-07, owner-approved.** Everything below was read-only on prod; the
+changes were in dev only.
+- **Set C step 1, the copy of prod (read-only):**
+  - **Recovery package:** 30,532 code files matching the running pod, prod's images by digest, and 59 Secret names.
+  - **Dump:** 15 s with `--single-transaction` on one Galera node. 719 tables, the same names as live; 1 trigger. Rows
+    match live in 715 tables; the other 4 gained rows written after the snapshot (logs, a SCORM attempt, task log).
+  - **Files:** the 8,775 referenced files plus `secret/`, 3 GiB, in 20 minutes. Every SHA-1 matched. Prod itself lacks
+    3 referenced files (test lacked 9), which become prod's known gaps. Prod has no `psaelmsync_apitest_state.json`.
+- **Settled from prod's data:**
+  - `REVIEWER_ADMINS=2` is right: user 2 is prod's local `admin`, an active site admin.
+  - **`PUBLIC_WWWROOT=https://learning.gww.gov.bc.ca`** (owner). Legacy prod sets `wwwroot` from each request's host,
+    so either host works today. Links in course content use this host 137 times and the apps host 37, and it carries
+    the custom certificate.
+- **S16 access gate:** one account has access to dev but not to prod. The owner confirmed it may see prod's data, so
+  the gate is cleared by the owner's confirmation. The name stays in the private run folder.
+- **The fixture loads prod's trigger (`7447ecc`).** Prod's dump holds one trigger, and dev's Galera won't let the
+  fixture's account create it: with `log_bin` on and `log_bin_trust_function_creators=0`, an account without SUPER gets
+  error 1419. The dump also brackets the trigger with ``ALTER DATABASE `moodle` CHARACTER SET … COLLATE …`` lines,
+  which in dev would change legacy dev's own database.
+  - `fixture.sh` now moves each trigger block, and only the `ALTER DATABASE` lines next to one, out of the load. The
+    administrator then creates the trigger, with its `DEFINER` set to the fixture's account.
+  - It refuses a block that isn't exactly one trigger (a routine or event), a trigger that names anything but `OLD` and
+    `NEW` (another database), and an `ALTER DATABASE` line anywhere else.
+  - Tested against a MariaDB set up like dev's (binary log on, the trust setting off): 195 checks, including the
+    refusals; legacy's character set unchanged; the trigger fires for the fixture's account, which itself gets 1419.
+- **Dev's binary logs purged to 1 day on nodes 0, 1 and 3** (owner-approved), so prod's copy fits: 4.8 to 5.3 GiB free
+  afterwards, every node Synced. The fixture check needs 2.4 GiB a node.
+- **Fixture built in 24 minutes:** 719 tables and the trigger on 5 nodes; the package's 30,532 code files and the copy's
+  8,776 files, each checked by SHA-256. The fixture runs prod's own images, on Moodle `2024100711.04`.
+- **Restart proof passed** (one php, web and cron pod replaced): the templates equal the package, the code matches file
+  for file, the login page renders, and cron runs. Legacy dev was unchanged after the build and after the proof.
+- **Local conversion** (`local-pipeline.sh prod all`, 11 minutes):
+  - prod's local code tree equals the package's code, file for file;
+  - versions match: core `2024100711.04`, 455 plugins in code and database;
+  - 202 extra tables and the trigger dropped on the copy, and E7 run on the copy;
+  - Moodle's defaults filled 4,160 NULL `user.timezone` values (4,036 in November) and 1 NULL `course.format`;
+  - 511 tables and 5,138,495 rows identical after the migration. The converted database is 1.5 GB, against test's
+    164 MB.
+- **Ready for `dev-pass-c` on prod's build (`ec9b44d`):**
+  - the build has no critical findings;
+  - the storage budget is 23 GiB plus the fixture's 6.1, leaving 5.6 GiB of dev's quota spare;
+  - `check-collisions` found only our own ELM mock's NetworkPolicy, as in test's pass.
+- **Test's automated course backups still fail in the new stack (O3).** Monday's run ended in error for 49 courses and
+  unfinished for 1. Test is set to a specified directory, `/tmp/file-backups/courses`, which doesn't exist in the new
+  cron pod. **Prod stores them in Moodle's course backup area** (`backup_auto_storage=0`), and they work there. Test's
+  database and moodledata backups cover its courses either way. Switching test to prod's setting is a site setting, so
+  it waits for the freeze to end (Q20).
+
+**Pass C for prod, the copy on prod's build and the return, 2026-12-07, owner-approved.** All in dev; prod untouched.
+- **`dev-pass-c` on prod's build (`ec9b44d`):**
+  - A GitHub Actions incident orphaned the first bootstrap run: queued with no jobs, and neither cancel nor force-cancel
+    would take it. An identical run replaced it (Helm revision 1).
+  - pgBackRest's first backup failed 3 times with "hash does not match local hash" until the repository host's
+    configuration caught up, as in test's pass (§9).
+  - **moodledata:** the 8,778 referenced files are there, 8,775 intact plus prod's 3 known gaps (the
+    `psa-moodle-known-gaps` ConfigMap). Sizes and SHA-1s match, and `secret/` is identical.
+  - **Database:** `pg_restore` took 23 s, with the disk at most 61% full. The rows equal the local conversion: 511
+    tables, 5,138,495 rows.
+  - **`precommit` passed every guard check:** 2 site admins, psaelmsync off with empty tokens, githubsync absent, cron 0.
+- **Acceptance (§15):**
+  - caches purged and search reindexed (37 areas, 39,682 records, 31 s);
+  - an encryption canary made with prod's key decrypts;
+  - the Route allows 2 sources with a 900 s timeout. `X-PSA-Stack` is present, with no version headers, and
+    githubsync's pages return 404;
+  - **the login page** over 5 anonymous loads has a median of 154 ms on the copy, against 165 ms on live prod;
+  - **the owner's browser checks passed.** Course 49 was timed as admin, warm, with the browser cache disabled. It is the
+    largest visible course, with 139 activities. The document took 1.44 s on the copy against 1.61 s on prod, and the
+    load event fired at 1.90 s against 2.01 s. Most of that time is the page rendering, which streams because PHP output
+    buffering is off.
+- **The largest `.mbz` restored through the web:** the 94.2 MiB automated backup of course 26, restored by the owner as
+  a new course, 275.
+  - Prod has `enableasyncbackup=1`, so the restore runs as an adhoc task, which is queued only once the role-mapping
+    step is done. Cron is off on the copy, so the task was run by hand (`admin/cli/adhoc_task.php --id`).
+  - The restore took 35.5 minutes and 4.77 million queries, about 0.45 ms each, so per-query round trips dominate.
+  - **Course 275 matches course 26:** 6 sections, 54 activities, 743 files, 10,140 enrolments (the source has 10,141),
+    122,590 grades, 406,180 grade-history rows and 268,410 log rows.
+  - php peaked at 1.13 GiB of 3 GiB, page cache included, with no OOM kill and no restart. `check_database_schema`
+    reports that the structure is OK.
+- **Dev's binary logs purged in full on all 5 nodes** (owner-approved), leaving 4.6 GiB free a node for the return.
+- **Step 5, the return into prod's fixture (§14 rehearsed).** It took 2 h 10 min from start to end, including approvals,
+  2 deploy gates, the owner's validation and 2 false stops; about 60 minutes of that was machine time.
+  - **A:** E7 on the fixture, which removed githubsync and changed only the expected settings. Then the freeze and the
+    precheck: no collisions in 79 unique indexes. Then frozen checksums of 716 tables, and `return-guard new`.
+  - **B:** the copy fenced and quiet over 60 s. The ELM end-mark is identical on copy and fixture; completions differ
+    only by course 275's 235 restored ones.
+  - **C** (18 min):
+    - dump in 29 s;
+    - the local reverse, counts and compare in 10 min: 511 tables and 6,259,278 rows identical, and only `log_display`
+      differs (R1);
+    - the return dump accepted, and every version matches;
+    - the import in 5 min, with checksums equal;
+    - no files to add.
+  - **D:** the switch in 56 s. The owner validated: admin sign-in, no pending upgrade, course 275 and a file, and a probe
+    event with a fresh ID.
+  - **GNG2** (23 min):
+    - the recovery dump, verified by a local load and checksums;
+    - 8,776 files plus `secret/` copied off-site with 0 SHA-1 mismatches (19 min);
+    - committed, with the precutover state restored and legacy dev unchanged.
+  - **E:** the copy is back on `precommit`. The fixture ran 872 tasks in 40 minutes with only the 2 expected failures:
+    registration, which needs outbound access, and temp clean-up, which hits legacy's missing `/tmp/backuptemp`.
+    psaelmsync ran 17 times and recorded nothing.
+- **Found by the return, and fixed:**
+  - **`frozen-checksums.sh` took a short read for a change.** Over `oc exec`, a `CHECKSUM TABLE` result came back cut
+    short (529 of 716 lines) with no error. The compare reported "differs: 0 table(s)" and stopped block A. A short
+    *record* would have been worse: a partial baseline.
+    - The script now requires one line per base table from a successful query, and retries 3 times.
+    - Otherwise it exits 2, "SHORT READ", which is never a pass and never a difference, and `record` writes nothing.
+    - This was proven on the frozen fixture (a match, a tampered record and a simulated truncation) and by
+      `test-return-guard.sh` (219 passed).
+  - **Web maintenance is `--enableold`, then removing the file (§5.10, §14.7).** `--enable` does nothing while
+    `climaintenance.html` exists. So the rehearsal's `--enable`-then-remove left the fixture out of maintenance for
+    under a minute. Only the owner's 2 sources could reach it, cron was off, and nobody signed in. A real return would
+    hit the same case.
+  - **A return takes about 3 GiB on each Galera node:** 1.1 GiB of database and 1.65 GiB of the import's binary logs.
+    Prod has 6.8 GiB free on each node.
+  - **Validation creates files:** an H5P activity makes an export on its first view. So the recovery file list is taken
+    after validation, as GNG2 does.
 
 ## 1. Summary
 
@@ -1769,8 +1895,14 @@ All legacy Routes use `targetPort: 8080`. The new chart's Service port is named 
 
 - **Use:** CLI maintenance to freeze a source (legacy at cutover, the new stack at a return). Web maintenance on the new site
   between CP1 and reopening, with cron off and the outbound guard on, so admins can check it.
-- Going from CLI to web maintenance needs `--disable` then `--enableold`, which opens the site for about a second. **S14:**
-  fence the Routes first, so the interval is never exposed.
+- Going from CLI to web maintenance: **`--enableold` first, then remove `climaintenance.html`**, so some maintenance is on
+  throughout (V1005; `state-restore.sh` does exactly this). Then confirm `cfg.php --name=maintenance_enabled` prints `1`
+  and the login page says "In maintenance mode". **S14:** fence the Routes first anyway.
+- **Never `--enable` to "re-enter" maintenance.** It does nothing when `climaintenance.html` already exists ("already
+  enabled", exit 0), so it doesn't write `'cli mode'` either. Removing the file afterwards then opens the site. Seen on
+  2026-12-07 in prod's Pass C return (§0.14): the returned data said `0` (the new stack had left maintenance) and the
+  fixture's file was still there from E1. Test's return had only worked because its data happened to say `'cli mode'`.
+  A real return hits this case: after go-live the new stack's database says `0`, and legacy keeps E1's file.
 - The legacy wrapper `config/moodle/enable-maintenance-mode.sh` passes an invalid `--wait`. It is never used.
 - A copy taken during CLI maintenance carries `maintenance_enabled = 'cli mode'`, so it should start in web maintenance even
   without `climaintenance.html`. Rehearsal confirms this.
@@ -3452,7 +3584,8 @@ Redis is already running (D1).
    never flushed as a shortcut. (Pass B's session-lifecycle test proves this on the return.)
 2. `purge_caches.php` on legacy.
 3. Restrict the public Routes to the reviewers (S15), point them at legacy, then move legacy from CLI to web maintenance
-   behind that restriction (S14).
+   behind that restriction (S14): `maintenance.php --enableold`, check `maintenance_enabled` is `1`, and only then remove
+   `climaintenance.html` (§5.10). Not `--enable`: with the file present it does nothing, and removing the file opens legacy.
 4. Validate through those restricted public Routes only, so SSO uses the registered hostnames (DR09). Check:
    - no pending upgrade, and versions equal;
    - records created on the new stack are present, files included;
@@ -3661,6 +3794,8 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-06 | Set B step 8: test's copy deleted from dev (S16) | Owner |
 | 2026-12-07 | The pair-age fix and the repository space check deployed to test (ops image only, helm rev 8) | Owner |
 | 2026-12-07 | Prod's deploy access: `psa-moodle-deployer` in `950003-prod`, and GitHub environment `950003-prod` with the owner as required reviewer | Owner |
+| 2026-12-07 | Pass C for prod: S16's one flagged account confirmed; `PUBLIC_WWWROOT=https://learning.gww.gov.bc.ca`; dev's binary logs purged to 1 day on nodes 0, 1 and 3; the fixture's trigger support (`7447ecc`); prod's fixture built and restart-proven in dev | Owner |
+| 2026-12-07 | Pass C for prod: `dev-pass-c` on prod's build accepted ("close enough" on timings); the largest `.mbz` restored; dev's binary logs purged in full on all 5 nodes; the return rehearsed (blocks A to E, both go/no-gos) and committed into prod's fixture | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
