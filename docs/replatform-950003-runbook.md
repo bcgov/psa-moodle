@@ -10,9 +10,10 @@
 > - prod's read-only copy is taken, and prod's fixture is built and restart-proven in dev;
 > - the copy on prod's build passed acceptance, with timings at least as good as prod's;
 > - the largest `.mbz` restored;
-> - the return into prod's fixture is rehearsed and committed.
+> - the return into prod's fixture is rehearsed and committed;
+> - the fixture is deleted, and S12's paired restore of the copy passed.
 >
-> Next: S12's paired restore of the copy and S16, then the rest of §11.1.
+> Next: delete the copy (S16), then the rest of §11.1.
 >
 > **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
@@ -1354,6 +1355,42 @@ changes were in dev only.
     Prod has 6.8 GiB free on each node.
   - **Validation creates files:** an H5P activity makes an export on its first view. So the recovery file list is taken
     after validation, as GNG2 does.
+
+**Pass C for prod, step 6: the fixture deleted and the S12 restore, 2026-12-07, 20:24 to 20:53 PT, owner-approved.**
+All in dev.
+- **The fixture deleted (S16):** `fixture.sh delete prod` removed 31 objects, both databases (the frozen one and the
+  committed return) and both accounts, and left nothing on the 5 nodes. Legacy dev was unchanged.
+  - Test's lesson held: step 3's Job `rp-moodledata-copy` still held `fx-prod-data`, so it was deleted first.
+  - Galera is back to about 4.2 GiB free a node.
+- **The S12 combined restore at scale passed** (`restore-paired.sh`), from a named recovery set onto empty storage.
+  - **The set** was made on demand, as a Job from the suspended CronJob. As the copy's first set it captured everything:
+    8,778 files in a 112 s pause (10 s draining, 102 s capturing; the limits are 300 s each). A first set with no
+    previous one pauses about this long for prod's 3 GiB.
+  - **The restore** took 476 s (test's took 257 s):
+    - files in 70 s: 8,778 restored, 0 SHA-1 mismatches, and nothing missing but the 3 recorded gaps;
+    - `secret/` and `lang/` from the set;
+    - no upgrade pending, and the encryption canary decrypts.
+  - **The extra checks passed:** the markers made before the pause are present, and the deleted one and those made
+    after the pause are absent. The language customisation is there. A synthetic user signs in, and a wrong password
+    is refused.
+  - It restored correctly across a timeline switch (the replaced pod below).
+- **Found:**
+  - **The restore's check passed on its last allowed attempt.** Crunchy's new-cluster race ("no pg_hba.conf entry … no
+    encryption") failed 4 of the check Job's 5 attempts (`backoffLimit: 4`); test's run failed 1.
+    - One more failure would have left `restore-paired.sh` waiting 30 minutes on a Job that can't complete.
+    - It also prints the first pod's log, here a failed one.
+    - **To fix before the next drill:** wait until the restored database accepts Moodle's connection before the check,
+      and print the succeeded pod's log.
+  - **Prod's password policy** (8 or more characters, with a digit, a lowercase and an uppercase letter and a special
+    character) refused the synthetic user's random password. The generator now guarantees one of each.
+  - **The copy's database pod was replaced during the return's block A** (17:23:59 PT).
+    - Postgres shut down cleanly, and the new pod found no leader and promoted itself to timeline 2. The copy was
+      without its database for about 17 s.
+    - It wasn't the operator (one StatefulSet revision, spec unchanged), and it wasn't a crash. A platform eviction or
+      a node drain is most likely, but the events had expired by the time it was noticed.
+    - It coincided with a 113 MiB dump into the pod's `/tmp`; the same dump 20 minutes later caused nothing.
+    - Everything after it passed. Consider streaming the return's dump (§14.1) straight to the operator's machine.
+- The copy keeps the S12 markers (a synthetic user, marker files, a custom string) until it is deleted.
 
 ## 1. Summary
 
@@ -3796,6 +3833,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-07 | Prod's deploy access: `psa-moodle-deployer` in `950003-prod`, and GitHub environment `950003-prod` with the owner as required reviewer | Owner |
 | 2026-12-07 | Pass C for prod: S16's one flagged account confirmed; `PUBLIC_WWWROOT=https://learning.gww.gov.bc.ca`; dev's binary logs purged to 1 day on nodes 0, 1 and 3; the fixture's trigger support (`7447ecc`); prod's fixture built and restart-proven in dev | Owner |
 | 2026-12-07 | Pass C for prod: `dev-pass-c` on prod's build accepted ("close enough" on timings); the largest `.mbz` restored; dev's binary logs purged in full on all 5 nodes; the return rehearsed (blocks A to E, both go/no-gos) and committed into prod's fixture | Owner |
+| 2026-12-07 | Pass C for prod, step 6: prod's fixture deleted (S16); the S12 paired restore of the copy, from a set made on demand | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
