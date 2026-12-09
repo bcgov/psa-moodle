@@ -1,22 +1,14 @@
 # Runbook: replatform 950003 from moodle-nginx to psa-moodle
 
-> **Status: test's window ran and committed on 2026-12-03.** 950003-test serves psa-moodle from 22:35Z (15:35 PT);
-> legacy test is frozen and running for the bail-out window, which closes after Tuesday 8 December (§10;
-> [test-window-2026-12-03.md](test-window-2026-12-03.md)). Bail-out nights 1 to 3 passed, and the cron fix and the new
-> backup settings are live in test (§0.14). Test's copy is deleted from dev (S16), so Pass C for prod can start.
-> **Prod's window is Wednesday 9 December from 15:00 PT** (owner, 2026-12-08, §16), without the formal load test
-> (2026-12-06) and with the four remaining drills deferred (§9). Prod's E7 moved into prod's own window. Prod's deploy
-> access is set up (2026-12-07, §0.14).
-> **Pass C for prod is done (2026-12-07, §0.14):**
-> - prod's read-only copy is taken, and prod's fixture is built and restart-proven in dev;
-> - the copy on prod's build passed acceptance, with timings at least as good as prod's;
-> - the largest `.mbz` restored;
-> - the return into prod's fixture is rehearsed and committed;
-> - the fixture is deleted, and S12's paired restore of the copy passed.
->
-> The copy stays in dev for the deferred backup-pause and Valkey drills, then is deleted (S16). Test's nightly set failed
-> to publish on 2026-12-08 (the backup gate's argument size); fixed in `efc52fc` and live in test (§0.14). Next: the
-> rest of §11.1.
+> **Status: prod's window ran and committed on 2026-12-09.** Both of prod's hostnames serve psa-moodle from 16:29 PT;
+> learners saw the maintenance page for 1 h 29 min. Legacy prod is frozen and running for the bail-out window, which
+> closes after Wednesday 16 December (§11.3; [prod-window-2026-12-09.md](prod-window-2026-12-09.md)). The commit
+> point's recovery set is verified off-site. Next: the §13.5 checks every morning, and the deferred backup-pause and
+> Valkey drills on prod's copy in dev, then its deletion (S16).
+> **Test's window ran and committed on 2026-12-03** ([test-window-2026-12-03.md](test-window-2026-12-03.md)); its
+> bail-out window closed after Tuesday 8 December, and test's sign-off and legacy test's decommission (§12) are next.
+> Pass C for prod was done on 2026-12-07 (§0.14), and prod's window ran without the formal load test (2026-12-06) and
+> with the four remaining drills deferred (§9).
 >
 > **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
@@ -1411,6 +1403,22 @@ reopened and copied, then waited 30 minutes for the database gate and stopped: "
   old gate exits 126, also with a read-only root.
 - **Deployed to test as helm rev 9** (owner-approved, 11:23 PT): only the ops image, on the three backup CronJobs; no
   pod restarted. The failed Job was deleted after its log was saved. Prod takes the same ops digest.
+
+**Prod's window (2026-12-09): committed at 16:29 PT.**
+- The record is [prod-window-2026-12-09.md](prod-window-2026-12-09.md).
+- Learners saw the maintenance page from 15:00:37 to 16:29:36 (1 h 29 min); legacy prod was frozen at 15:13:17.
+- E7 on prod ran at the window's start, before the freeze, so test and prod no longer differ by `local_githubsync`.
+- **Nothing needed a fix and a rebuild.** Found in the window, all handled in it:
+  - the pre-copy's list from Set C (7 December) named 59 files deleted since, so the pre-copy Job failed (rsync 23)
+    and alerted; the window's copy Job resumed onto it and verified everything;
+  - the window's page checks must follow `learning.gww.gov.bc.ca`'s 303 to the login page;
+  - live E7's allowlist needs legacy cron's `tool_task` `lastcronstart` and `lastcroninterval`;
+  - prod doesn't divert mail: send the commit point's test email to the operator's own account (§13.3).
+- **To do after the window:**
+  - serve the fence page with `Cache-Control: no-store` (a browser kept it cached at `/` into CP2);
+  - find where the "Page unavailable" maintenance wording shown to non-reviewers comes from;
+  - test is on Moodle `2024100711.03` and prod on `2024100711.04`, as in legacy. `.mbz` courses still move test →
+    prod; bringing test to prod's build is a separate change for test.
 
 ## 1. Summary
 
@@ -3373,6 +3381,8 @@ changed from the plan below:
 - **Window:** follow §13.
 - **Bail-out window: 5 business days (D2).** Legacy stays frozen and running; site-level administration is frozen (Q20).
 - **Backups (S12)** are working, as a named recovery set, before reopening.
+- **Prod's window ran on 2026-12-09** and committed at 16:29 PT; the bail-out window closes after Wednesday 16 December
+  ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)).
 
 ## 12. Phase 5: decommission (per environment, dev first, after its bail-out window and sign-off)
 
@@ -3430,16 +3440,16 @@ The timings are placeholders until Phase 1 measures them. Every step is approved
 | **CP2** | **Go/no-go: does the new site work for admins?** | | §13.4 |
 | T+? | Generate exact Route undo patches from the captured YAML. `deploy-950003` profile **`review`**, `site_host=public`: wwwroot = public hostname, still maintenance, cron 0, guard on, and php may reach HTTPS for SSO's token exchange (V1204). SMTP stays blocked | Pods ready; the workflow's review checks pass (HTTPS policy present, app SMTP policy absent, cron 0) | `helm rollback` |
 | T+? | `restrict-routes.sh` on **both** prod Routes (S15), then **E3:** patch them: `spec.to.name` → `psa-moodle-web`, `spec.port.targetPort` → `http`, timeout annotation `900s`. Certificates untouched | Reviewer addresses get `X-PSA-Stack: psa-moodle`; other addresses are refused; the custom certificate is still served | Undo patches (Routes first), `unrestrict-routes.sh`, then `helm rollback` |
-| T+? | Reviewer checks through both public hostnames, including **SSO login**; §15 spot checks with **synthetic** records only; `reviewer-write-check.sql` finds nobody else. **The SSO check itself shows up** (test's window): the SSO account's sign-in logs a `\core\event\user_updated` with acting user 0 in the same second as its `user_loggedin` (the profile refresh from the identity provider). Accept exactly that pair, for the account that did the SSO check; anything else is a write | SSO login completes; `check-outbound-guard.php --expect=on` still passes (no email, ELM, web services or GitHub) | |
+| T+? | Reviewer checks through both public hostnames, including **SSO login**; §15 spot checks with **synthetic** records only; `reviewer-write-check.sql` finds nobody else. While the guard is on, a non-reviewer's SSO sign-in ends at Moodle's 503 maintenance page; the completed round trip is the evidence (prod's window). **The SSO check itself shows up** (test's window): the SSO account's sign-in logs a `\core\event\user_updated` with acting user 0 in the same second as its `user_loggedin` (the profile refresh from the identity provider). Accept exactly that pair, for the account that did the SSO check; anything else is a write | SSO login completes; `check-outbound-guard.php --expect=on` still passes (no email, ELM, web services or GitHub) | |
 | **CP3** | **Go/no-go: open the site?** | | Routes back, then §13.4. **No data lost.** |
 
 ### 13.3 The commit point (S11, S12, RB11)
 | T | Step | Verify |
 |---|---|---|
-| T+? | **S12 recovery set:** named pgBackRest backup after the restore, plus the matching moodledata archive and checksums; artifacts read back; the off-site copy written to the owner's encrypted disk and checked against the checksums (Q11). **Copy off-site with `offsite-copy.sh`**, in chunks of tens of MiB. Each chunk is checked against a source manifest read separately in the pod: every file's SHA-256, with a trailer that catches a short manifest. `REQUIRED` names the set's artifacts (the database backup, the inventories, `lang/`, `secret/`), and a missing artifact fails the copy however valid the tar is (V1502). In Pass B run 2, two single streams of about 130 MiB arrived short with exit status 0. **Order (test's window):** run the moodledata backup Job first, and only then create the read-only reader pod for the set's copy, then delete it before the next 02:30 run. The backup volume is ReadWriteOnce, so a reader that holds it blocks the Job (Multi-Attach). Run the copy under bash; build the chunk list in bash, not zsh. The pgBackRest repository is copied from the repository host's `pgbackrest` container (no `find` there; `offsite-copy.sh` lists with `tar` instead) | Each item recorded in the window log; `offsite-copy.sh` exits 0; the reader pod deleted |
+| T+? | **S12 recovery set:** named pgBackRest backup after the restore, plus the matching moodledata archive and checksums; artifacts read back; the off-site copy written to the owner's encrypted disk and checked against the checksums (Q11). The moodledata backup run by hand pauses every request behind its own "Nightly backup in progress" page, in place of the maintenance page (prod's window: 122 s for 3 GiB); tell the owner first. **Copy off-site with `offsite-copy.sh`**, in chunks of tens of MiB. Each chunk is checked against a source manifest read separately in the pod: every file's SHA-256, with a trailer that catches a short manifest. `REQUIRED` names the set's artifacts (the database backup, the inventories, `lang/`, `secret/`), and a missing artifact fails the copy however valid the tar is (V1502). In Pass B run 2, two single streams of about 130 MiB arrived short with exit status 0. **Order (test's window):** run the moodledata backup Job first, and only then create the read-only reader pod for the set's copy, then delete it before the next 02:30 run. The backup volume is ReadWriteOnce, so a reader that holds it blocks the Job (Multi-Attach). Run the copy under bash; build the chunk list in bash, not zsh. The pgBackRest repository is copied from the repository host's `pgbackrest` container (no `find` there; `offsite-copy.sh` lists with `tar` instead) | Each item recorded in the window log; `offsite-copy.sh` exits 0; the reader pod deleted |
 | T+? | **Record the commit point** in the window log: time, the exact command about to run, and the **ELM baseline** (the latest `local_psaelmsync` log id and time on the new site). From the next step on, going back means §14 | Logged before continuing |
 | T+? | `helm upgrade` with `outbound=on` and `cron=on` (this also renders the SMTP egress policy, C9). **This is the commit point, even if the rollout fails part-way** | `check-outbound-guard.php` shows real values; a cron run succeeds |
-| T+? | `unrestrict-routes.sh` on both prod Routes; `php admin/cli/maintenance.php --disable` on the new site; announce | Learners and authors can log in; a test email arrives; the first real ELM completion appears in the plugin's log |
+| T+? | `unrestrict-routes.sh` on both prod Routes; `php admin/cli/maintenance.php --disable` on the new site; announce | Learners and authors can log in; a test email arrives (prod doesn't divert mail: send it to the operator's own account, its address checked read-only first; prod's window); the first real ELM completion appears in the plugin's log |
 
 ### 13.4 Reverse sequence (any rollback before the commit point)
 1. **Writer fence (S13),** or a full shutdown if the new database isn't needed:
@@ -3861,6 +3871,8 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-08 | The backup gate fix (`efc52fc`) deployed to test (ops image only, helm rev 9) | Owner |
 | 2026-12-08 | Prod's window starts at 15:00 PT, not K2's 17:00, with a notice to learners; latest abort: not at CP3 by 19:00 PT | Owner |
 | 2026-12-08 | **Prod's window moves to Wednesday 9 December from 15:00 PT, with the four remaining drills deferred** (§9): the backup-pause and Valkey drills run on prod's copy in dev during prod's bail-out window; abandonment and Pass B-HA wait | Owner |
+| 2026-12-08 | Prod's window checklist approved as one set; each deploy gate and CP stays the owner's | Owner |
+| 2026-12-09 | Prod's window: CP1, CP2 and CP3 go; **commit** at 16:29 PT; both Routes opened; the commit point's recovery set (`20261209-230651F` with `rp-set-20261209T230752Z-1`) verified off-site | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
