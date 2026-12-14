@@ -113,7 +113,7 @@ jobs:
 
       - name: Save the digests
         if: steps.creds.outputs.have == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: digests-${{ inputs.environment }}
           path: digests.json
@@ -167,7 +167,7 @@ jobs:
 
       - name: Save the scan
         if: always() && steps.creds.outputs.have == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scan-${{ inputs.environment }}
           path: scan/
