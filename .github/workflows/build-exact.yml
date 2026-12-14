@@ -130,8 +130,12 @@ jobs:
           fail=0
           trivy() {  # <out prefix> <image ref> [-e VAR...]: table and JSON of fixable CRITICAL/HIGH; retried (Artifactory)
             local out=$1 ref=$2; shift 2
+            # The extra roots in config/ca/ (as the images trust them): from 2026-12 Artifactory chains to SwissSign RSA TLS
+            # Root CA 2022 - 1, which the Trivy image's bundle lacks ("x509: certificate signed by unknown authority").
+            # SSL_CERT_DIR adds the directory; Go still reads the image's own bundle file.
             for attempt in 1 2 3; do
-              podman run --rm -v "$PWD/scan:/scan" -v trivy-cache:/root/.cache "$@" "$TRIVY_IMAGE" image --quiet \
+              podman run --rm -v "$PWD/scan:/scan" -v trivy-cache:/root/.cache -v "$PWD/config/ca:/extra-ca:ro" \
+                -e SSL_CERT_DIR=/extra-ca "$@" "$TRIVY_IMAGE" image --quiet \
                 --severity CRITICAL,HIGH --ignore-unfixed --format json --output "/scan/$out.json" "$ref" \
                 && podman run --rm -v "$PWD/scan:/scan" -v trivy-cache:/root/.cache "$@" "$TRIVY_IMAGE" convert \
                   --format table --output "/scan/$out.txt" "/scan/$out.json" && return 0
