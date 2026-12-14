@@ -79,6 +79,17 @@ RUN apt-get update \
       ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Extra trusted roots from config/ca/, added to the system bundle that PHP's curl and OpenSSL use. Same in
+# Containerfile.cron.
+# - SwissSign RSA TLS Root CA 2022 - 1: Mozilla added it in 2025, after Debian 12's ca-certificates (20250419).
+#   From 2026-12-14, analytics-api.psa.gov.bc.ca (psaelmsync's ELM completions) chains to it, and its direct curl calls
+#   failed with "self-signed certificate in certificate chain". Remove it once Debian's ca-certificates carries it.
+# The build stops unless the file is that root (SHA-256 of the DER, the fingerprint Mozilla and SwissSign publish).
+COPY --chmod=0644 config/ca/SwissSign_RSA_TLS_Root_CA_2022_-_1.crt /usr/local/share/ca-certificates/
+RUN test "$(openssl x509 -in /usr/local/share/ca-certificates/SwissSign_RSA_TLS_Root_CA_2022_-_1.crt -outform DER | sha256sum | cut -d' ' -f1)" \
+      = 193144f431e0fddb740717d4de926a571133884b4360d30e272913cbe660ce41 \
+ && update-ca-certificates
+
 # install-php-extensions (mlocati) handles GD configure flags, pecl quirks, etc.
 ADD https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions /usr/local/bin/
 RUN chmod +x /usr/local/bin/install-php-extensions \

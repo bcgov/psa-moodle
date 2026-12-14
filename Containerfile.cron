@@ -25,6 +25,13 @@ RUN apt-get update \
       ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Extra trusted roots from config/ca/, as in Containerfile.php (see there): SwissSign RSA TLS Root CA 2022 - 1, for
+# psaelmsync's ELM completions. The build stops unless the file is that root.
+COPY --chmod=0644 config/ca/SwissSign_RSA_TLS_Root_CA_2022_-_1.crt /usr/local/share/ca-certificates/
+RUN test "$(openssl x509 -in /usr/local/share/ca-certificates/SwissSign_RSA_TLS_Root_CA_2022_-_1.crt -outform DER | sha256sum | cut -d' ' -f1)" \
+      = 193144f431e0fddb740717d4de926a571133884b4360d30e272913cbe660ce41 \
+ && update-ca-certificates
+
 ADD https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions /usr/local/bin/
 RUN chmod +x /usr/local/bin/install-php-extensions \
  && install-php-extensions \
