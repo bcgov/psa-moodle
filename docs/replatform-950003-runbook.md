@@ -1526,6 +1526,23 @@ reopened and copied, then waited 30 minutes for the database gate and stopped: "
   side runs (§8.2). No step upgrades a copy, the pipeline stops on any version mismatch, and nothing runs `upgrade.php`
   automatically (C13). **No Moodle upgrade on either side during a bail-out window**, because the reverse migration needs
   identical code.
+  - **H1, recorded hotfixes (owner, 2026-12-14).** A reviewed patch may be applied on top of the tree that
+    `build-exact-tree.sh` has just proven to be legacy's. Each one is listed under its environment in `exact-code.json`
+    (`hotfixes`), applies exactly to one add-on, and gives a reviewed `hotfix_tree_sha256`, or the build stops. **A patch
+    may not touch `version.php` or `db/`**, so every version and the schema stay legacy's. The return path is unaffected:
+    the reverse conversion runs the legacy code copied from its pods (§14.2), and `reverse-version-check` compares
+    versions only.
+    - **H1 itself:** `ops/replatform/hotfix/psaelmsync-h1.patch`, for test and prod, on `local_psaelmsync` at `ce1e3b3`.
+      First SSO sign-ins failed with "A user already exists on this site with this username": `auth_oauth2` matches a
+      first sign-in to an account by email with an exact comparison, which MariaDB's `utf8mb4_unicode_ci` made
+      case-insensitive and Postgres doesn't. The identity provider sends lower case, while the bridge stores ELM's mixed
+      case. The patch links each account the bridge creates (and any unlinked account it enrols) to the sign-in service,
+      as `auth_oauth2` did after its MariaDB email match. It also carries the 2026-12-10 fixes: case-insensitive email
+      lookups, and the dashboard search on integer columns. Tested on a local Postgres 15 install of prod's patched tree
+      (21 checks). The 3,029 accounts already unlinked were linked by `ops/replatform/link-oauth2-logins.php` on
+      2026-12-14 at 11:01 PT.
+    - **Retire H1** once the fix is released in psaelmsync itself (with its own version bump, after the window): pin the
+      new commit, record its tree hash and remove the hotfix.
 - **S8. Never rely on redeploying legacy, and prove it can restart.** Legacy CI has failed every deploy since May 2026, so
   rollback relies on legacy *staying deployed*. The return (D3) restarts legacy php and cron, so a private **legacy recovery
   package** exists before coexistence. It holds images by digest, the code PVC's contents, the configuration and Secrets,
@@ -3873,6 +3890,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-08 | **Prod's window moves to Wednesday 9 December from 15:00 PT, with the four remaining drills deferred** (§9): the backup-pause and Valkey drills run on prod's copy in dev during prod's bail-out window; abandonment and Pass B-HA wait | Owner |
 | 2026-12-08 | Prod's window checklist approved as one set; each deploy gate and CP stays the owner's | Owner |
 | 2026-12-09 | Prod's window: CP1, CP2 and CP3 go; **commit** at 16:29 PT; both Routes opened; the commit point's recovery set (`20261209-230651F` with `rp-set-20261209T230752Z-1`) verified off-site | Owner |
+| 2026-12-14 | **H1:** ship the psaelmsync Postgres fix inside prod's bail-out window as a recorded hotfix (S7), not by closing the window early; link the 3,029 unlinked accounts with `link-oauth2-logins.php` | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.

@@ -2,7 +2,8 @@
 # Build an environment's exact Moodle code tree from public commits and prove it equals legacy's (runbook C10, C13).
 #
 #   build-exact-tree.sh build <env> <out dir>     clone core + add-ons at exact-code.json's commits, apply the overlay,
-#                                                 drop the excluded paths, and refuse unless the tree hash matches
+#                                                 drop the excluded paths, and refuse unless the tree hash matches;
+#                                                 then apply any recorded hotfixes (H1) and check hotfix_tree_sha256
 #   build-exact-tree.sh hash  <env> <sha256 list> the tree hash of a checksum list made the same way, e.g. the list taken
 #                                                 from a legacy pod (`find . -type f -print0 | LC_ALL=C sort -z |
 #                                                 xargs -0 sha256sum`), to record or recheck tree_sha256
@@ -59,3 +60,26 @@ echo "tree hash $have"
 if [ -z "$want" ]; then echo "exact-code.json has no tree_sha256 for $ENVN: record it from the legacy copy first" >&2; exit 1; fi
 [ "$have" = "$want" ] || { echo "MISMATCH: $ENVN tree is not legacy's code (want $want): refusing" >&2; exit 1; }
 echo "$ENVN: the tree equals legacy's code ($(cfg .release))"
+
+# Recorded hotfixes (runbook S7, H1): reviewed patches applied on top of the tree just proven to be legacy's, each to one
+# add-on directory, exactly (no fuzz). They may not touch version.php or db/, so every version and the schema stay
+# legacy's and the return path (§14, reverse-version-check) is unaffected. The result must equal hotfix_tree_sha256.
+if [ "$(cfg '.hotfixes // [] | length')" -gt 0 ]; then
+  ROOT=$(cd "$HERE/../.." && pwd)
+  while IFS=$'\t' read -r id path patchfile; do
+    p="$ROOT/$patchfile"
+    [ -f "$p" ] || { echo "hotfix $id: no patch file $patchfile" >&2; exit 1; }
+    if sed -nE 's#^(\+\+\+|---) ([ab]/)?([^[:space:]]+).*#\3#p' "$p" | grep -E '(^|/)version\.php$|^db/'; then
+      echo "hotfix $id touches version.php or db/: not allowed (it would change versions or the schema): refusing" >&2
+      exit 1
+    fi
+    patch -p1 -N -F0 -s -d "$OUT/$path" -i "$p" || { echo "hotfix $id does not apply exactly to $path: refusing" >&2; exit 1; }
+    echo "hotfix $id applied to $path ($(sha256sum "$p" | cut -c1-12))"
+  done < <(cfg '.hotfixes[] | [.id, .path, .patch] | @tsv')
+  want=$(cfg '.hotfix_tree_sha256 // ""')
+  have=$(cd "$OUT" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | tree_hash)
+  echo "tree hash with hotfixes $have"
+  [ -n "$want" ] || { echo "exact-code.json has no hotfix_tree_sha256 for $ENVN: record it after review" >&2; exit 1; }
+  [ "$have" = "$want" ] || { echo "MISMATCH: $ENVN tree with hotfixes is not the reviewed one (want $want): refusing" >&2; exit 1; }
+  echo "$ENVN: legacy's code plus the recorded hotfixes ($(cfg '.hotfixes | map(.id) | join(", ")'))"
+fi
