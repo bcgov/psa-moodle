@@ -1,10 +1,12 @@
 # Runbook: replatform 950003 from moodle-nginx to psa-moodle
 
-> **Status: prod's window ran and committed on 2026-12-09.** Both of prod's hostnames serve psa-moodle from 16:29 PT;
-> learners saw the maintenance page for 1 h 29 min. Legacy prod is frozen and running for the bail-out window, which
-> closes after Wednesday 16 December (§11.3; [prod-window-2026-12-09.md](prod-window-2026-12-09.md)). The commit
-> point's recovery set is verified off-site. Next: the §13.5 checks every morning, and the deferred backup-pause and
-> Valkey drills on prod's copy in dev, then its deletion (S16).
+> **Status: prod's window ran and committed on 2026-12-09, and its bail-out window closed on Tuesday 15 December at
+> 10:13 PT**, a day early, after that day's clean §13.5 checks (owner's decision; §11.3). Both of prod's hostnames serve
+> psa-moodle from 16:29 PT on 2026-12-09; learners saw the maintenance page for 1 h 29 min
+> ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)). The return to legacy (§14) is no longer available. Legacy
+> prod stays frozen and running until its decommission (§12). Next, each with its own approval: the psaelmsync release
+> that retires H1 (S7), legacy's decommission (§12), and the deferred backup-pause and Valkey drills on prod's copy in
+> dev, then its deletion (S16).
 > **Test's window ran and committed on 2026-12-03** ([test-window-2026-12-03.md](test-window-2026-12-03.md)); its
 > bail-out window closed after Tuesday 8 December, and test's sign-off and legacy test's decommission (§12) are next.
 > Pass C for prod was done on 2026-12-07 (§0.14), and prod's window ran without the formal load test (2026-12-06) and
@@ -3398,8 +3400,16 @@ changed from the plan below:
 - **Window:** follow §13.
 - **Bail-out window: 5 business days (D2).** Legacy stays frozen and running; site-level administration is frozen (Q20).
 - **Backups (S12)** are working, as a named recovery set, before reopening.
-- **Prod's window ran on 2026-12-09** and committed at 16:29 PT; the bail-out window closes after Wednesday 16 December
-  ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)).
+- **Prod's window ran on 2026-12-09** and committed at 16:29 PT ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)).
+  Its bail-out window was due to close after Wednesday 16 December. **It closed on Tuesday 15 December at 10:13 PT**, a
+  day early, by the owner's decision, after that day's clean §13.5 checks:
+  - every backup Job had succeeded, and the nightly set was published;
+  - there were no new errors;
+  - the reverse precheck found no collisions;
+  - legacy was still frozen at the cutover point.
+
+  The daily reverse precheck and the RB07 capacity watch ended with the window. Site-level administration is no longer
+  frozen (Q20).
 
 ## 12. Phase 5: decommission (per environment, dev first, after its bail-out window and sign-off)
 
@@ -3891,6 +3901,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-08 | Prod's window checklist approved as one set; each deploy gate and CP stays the owner's | Owner |
 | 2026-12-09 | Prod's window: CP1, CP2 and CP3 go; **commit** at 16:29 PT; both Routes opened; the commit point's recovery set (`20261209-230651F` with `rp-set-20261209T230752Z-1`) verified off-site | Owner |
 | 2026-12-14 | **H1:** ship the psaelmsync Postgres fix inside prod's bail-out window as a recorded hotfix (S7), not by closing the window early; link the 3,029 unlinked accounts with `link-oauth2-logins.php` | Owner |
+| 2026-12-15 | **Prod's bail-out window closed at 10:13 PT**, a day early (planned: after 16 December), after that day's clean §13.5 checks; the return to legacy (§14) ends; legacy prod stays frozen until §12 | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.

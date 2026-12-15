@@ -2,8 +2,9 @@
 
 **Result: committed.** At 16:29:36 Pacific, prod's two public hostnames (`learning.gww.gov.bc.ca` on the `moodle-custom`
 Route and the platform hostname on `moodle-web`) began serving the new stack (psa-moodle on Crunchy Postgres) to
-everyone. Legacy prod (moodle-nginx on Galera) is frozen at the freeze point and still running, so a return (§14) stays
-possible until the bail-out window closes after **Wednesday 16 December** (5 business days, D2).
+everyone. Legacy prod (moodle-nginx on Galera) is frozen at the freeze point and still running. A return (§14) was
+possible until the bail-out window closed. It was due to close after Wednesday 16 December (5 business days, D2), but
+**closed on Tuesday 15 December at 10:13 PT**, a day early, by the owner's decision after that day's clean checks.
 
 The owner approved the window's steps as one set on 8 December (the operator checklist), made each go/no-go call (CP1
 to CP3) and approved every `deploy-950003` gate. Learners had a notice; the window started at 15:00 as planned, with
@@ -165,7 +166,7 @@ remaining drills were deferred (owner, 2026-12-08, §9). All times are Pacific.
 | **Prod doesn't divert mail.** Test has `divertallemailsto`; prod doesn't, so the window's test email reaches the recipient account's real address. The first one went to the reviewer admin's address | The second went to the owner's own account and arrived. Send the test email to the operator's own account, after checking its address read-only | §13.3 |
 | **CP2's password generator exited 141.** `tr` from `/dev/urandom` into `head` gets SIGPIPE under `pipefail`. It stopped before any change | Generate the temporary password with `openssl rand` | CP2's temporary password |
 
-## The bail-out window (to the end of Wednesday 16 December)
+## The bail-out window (planned to the end of Wednesday 16 December; closed Tuesday 15 December, 10:13 PT)
 - **Every morning, weekends included,** the §13.5 checks:
   - the 02:30 pause stayed within its limits and published a usable set;
   - the backup space and the newest set's age;
