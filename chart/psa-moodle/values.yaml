@@ -33,6 +33,19 @@ migration:
 install:
   enabled: true
 
+# --- Moodle upgrade (docs/moodle-security-update-4.5.17.md §3) ------------------------
+# Only deploy-950003's upgrade profile turns this on, in a window, with `from` set to the database's Moodle version
+# before the upgrade. The Job (job-upgrade.yaml) refuses unless the site is in CLI maintenance and Moodle reports an
+# upgrade from exactly that version.
+upgrade:
+  enabled: false
+  from: ""
+  runId: ""                  # the deploy run that made the Job (an annotation), so its log is never mistaken for another's
+  deadlineSeconds: 3600
+  resources:
+    requests: { cpu: 200m, memory: 1Gi }
+    limits:   { memory: 3Gi }
+
 # --- Moodle application config -------------------------------------------------
 moodle:
   wwwroot: ""                # required — set per environment

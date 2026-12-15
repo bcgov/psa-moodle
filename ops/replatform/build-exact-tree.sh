@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build an environment's exact Moodle code tree from public commits and prove it equals legacy's (runbook C10, C13).
+# Build a target's exact Moodle code tree from public commits and prove it is the recorded one (runbook C10, C13).
+# A legacy environment (dev, test, prod) must equal the code copied from its legacy pods; a release target (kind
+# "release", e.g. release-4.5.17) must equal the tree recorded from its first reviewed build.
 #
 #   build-exact-tree.sh build <env> <out dir>     clone core + add-ons at exact-code.json's commits, apply the overlay,
 #                                                 drop the excluded paths, and refuse unless the tree hash matches;
@@ -16,6 +18,8 @@ J="$HERE/exact-code.json"
 MODE=${1:?build|hash}; ENVN=${2:?env}
 jq -e --arg e "$ENVN" '.environments[$e]' "$J" >/dev/null || { echo "no environment $ENVN in exact-code.json" >&2; exit 2; }
 cfg() { jq -r --arg e "$ENVN" ".environments[\$e]$1" "$J"; }
+KIND=$(cfg '.kind // "legacy"')
+if [ "$KIND" = release ]; then WHAT="the recorded release tree"; else WHAT="legacy's code"; fi
 
 # Filter a checksum list on stdin with the agreed exclusions; print the tree hash.
 tree_hash() {
@@ -57,13 +61,17 @@ for p in $(jq -r '.exclude_paths[]' "$J"); do rm -rf "${OUT:?}/$p"; done
 want=$(cfg .tree_sha256)
 have=$(cd "$OUT" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | tree_hash)
 echo "tree hash $have"
-if [ -z "$want" ]; then echo "exact-code.json has no tree_sha256 for $ENVN: record it from the legacy copy first" >&2; exit 1; fi
-[ "$have" = "$want" ] || { echo "MISMATCH: $ENVN tree is not legacy's code (want $want): refusing" >&2; exit 1; }
-echo "$ENVN: the tree equals legacy's code ($(cfg .release))"
+if [ -z "$want" ]; then
+  if [ "$KIND" = release ]; then echo "exact-code.json has no tree_sha256 for $ENVN: review this build, then record the hash above" >&2
+  else echo "exact-code.json has no tree_sha256 for $ENVN: record it from the legacy copy first" >&2; fi
+  exit 1
+fi
+[ "$have" = "$want" ] || { echo "MISMATCH: $ENVN tree is not $WHAT (want $want): refusing" >&2; exit 1; }
+echo "$ENVN: the tree equals $WHAT ($(cfg .release))"
 
-# Recorded hotfixes (runbook S7, H1): reviewed patches applied on top of the tree just proven to be legacy's, each to one
-# add-on directory, exactly (no fuzz). They may not touch version.php or db/, so every version and the schema stay
-# legacy's and the return path (§14, reverse-version-check) is unaffected. The result must equal hotfix_tree_sha256.
+# Recorded hotfixes (runbook S7, H1): reviewed patches applied on top of the tree just proven, each to one add-on
+# directory, exactly (no fuzz). They may not touch version.php or db/, so every version and the schema stay the tree's
+# own and the return path (§14, reverse-version-check) is unaffected. The result must equal hotfix_tree_sha256.
 if [ "$(cfg '.hotfixes // [] | length')" -gt 0 ]; then
   ROOT=$(cd "$HERE/../.." && pwd)
   while IFS=$'\t' read -r id path patchfile; do
@@ -81,5 +89,5 @@ if [ "$(cfg '.hotfixes // [] | length')" -gt 0 ]; then
   echo "tree hash with hotfixes $have"
   [ -n "$want" ] || { echo "exact-code.json has no hotfix_tree_sha256 for $ENVN: record it after review" >&2; exit 1; }
   [ "$have" = "$want" ] || { echo "MISMATCH: $ENVN tree with hotfixes is not the reviewed one (want $want): refusing" >&2; exit 1; }
-  echo "$ENVN: legacy's code plus the recorded hotfixes ($(cfg '.hotfixes | map(.id) | join(", ")'))"
+  echo "$ENVN: $WHAT plus the recorded hotfixes ($(cfg '.hotfixes | map(.id) | join(", ")'))"
 fi

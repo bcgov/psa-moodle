@@ -1,8 +1,10 @@
 # build-exact — the replatform's exact-code images for one 950003 environment (runbook C10, C13, S7).
 #
 # Builds php, web and cron from core and add-ons at the commits in ops/replatform/exact-code.json, and refuses unless
-# the code tree's hash equals the one recorded from that environment's legacy pods. Run by hand only: nothing here
-# deploys, and nothing runs upgrade.php. Images are pushed only when registry credentials are configured; the summary
+# the code tree's hash equals the recorded one: for a legacy environment, the hash of the code copied from its legacy
+# pods; for a release target (release-4.5.17, docs/moodle-security-update-4.5.17.md), the hash recorded from its first
+# reviewed build. A release target's images go to test and prod alike. Run by hand only: nothing here deploys, and
+# nothing runs upgrade.php (deploy-950003's upgrade profile does, in a window). Images are pushed only when registry credentials are configured; the summary
 # lists their digests for values-950003-<env>.yaml.
 #
 # Review V1508: the daily image-scan builds from moving branches, so its result doesn't certify these images. This run
@@ -15,10 +17,10 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: Legacy environment whose exact code to build
+        description: Target whose exact code to build (a legacy environment, or a release for test and prod)
         required: true
         type: choice
-        options: [dev, test, prod]
+        options: [dev, test, prod, release-4.5.17]
 
 permissions:
   contents: read
@@ -153,8 +155,11 @@ jobs:
             [ "$crit" = 0 ] || { echo "::error::$c ($ref) has $crit fixable CRITICAL vulnerabilities"; fail=1; }
             images=$(jq -c --arg c "$c" --arg r "$ref" --argjson k "$crit" --argjson h "$high" '. + {($c): {image: $r, critical: $k, high: $h}}' <<< "$images")
           done
-          # The environment's pinned Valkey (values-950003-<env>.yaml), by digest; no registry credentials sent to it.
-          vd=$(yq -r '.valkey.image.digest' "chart/psa-moodle/values-950003-${{ inputs.environment }}.yaml")
+          # The environment's pinned Valkey (values-950003-<env>.yaml), by digest; no registry credentials sent to it. A
+          # release target is deployed to test and prod, so it is scanned with prod's.
+          vf="chart/psa-moodle/values-950003-${{ inputs.environment }}.yaml"
+          [ -f "$vf" ] || vf=chart/psa-moodle/values-950003-prod.yaml
+          vd=$(yq -r '.valkey.image.digest' "$vf")
           if [ -n "$vd" ] && [ "$vd" != null ]; then
             ref="docker.io/valkey/valkey@$vd"
             if trivy valkey "$ref"; then
@@ -183,7 +188,7 @@ jobs:
           {
             echo "## exact-code images: ${{ inputs.environment }} (${{ steps.names.outputs.version }})"
             echo
-            echo "Code tree verified against legacy: \`$(jq -r --arg e "${{ inputs.environment }}" '.environments[$e].tree_sha256' ops/replatform/exact-code.json)\`"
+            echo "Code tree verified against the recorded hash: \`$(jq -r --arg e "${{ inputs.environment }}" '.environments[$e].tree_sha256' ops/replatform/exact-code.json)\`"
             echo
             for c in php web cron ops; do
               if [ -f "$c.digest" ]; then echo "- $c: digest \`$(cat "$c.digest")\`"; else echo "- $c: built, not pushed"; fi

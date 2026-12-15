@@ -1,0 +1,99 @@
+{{- /*
+Moodle database upgrade (docs/moodle-security-update-4.5.17.md §3). Renders only with upgrade.enabled, which only
+deploy-950003's upgrade profile sets, in a window. A post-upgrade hook: Helm runs it once the release's Deployments are
+ready on the new images (php pods start fine with an upgrade pending; their probes check php-fpm, not Moodle), and waits
+for it. One attempt, never retried: a failed upgrade is handled by the window's rollback, not re-run blind.
+
+It refuses, changing nothing, unless:
+  - the site is closed by CLI maintenance (climaintenance.html in moodledata), and that isn't the nightly backup's pause;
+  - the database is at upgrade.from, the version the window's go/no-go recorded;
+  - Moodle (the new code) reports an upgrade pending.
+Then admin/cli/upgrade.php --non-interactive. It fails unless afterwards nothing is pending and the database is at the
+image's version. upgrade.php doesn't touch climaintenance.html, so the site stays closed; reopening is the window's step.
+The Job and its log stay after it finishes, until the next upgrade replaces it or 7 days pass.
+*/ -}}
+{{- if .Values.upgrade.enabled }}
+{{- if include "psa-moodle.fenced" . }}{{ fail "upgrade.enabled needs migration.state=normal" }}{{ end }}
+{{- $from := required "upgrade.from (the database's Moodle version before the upgrade) is required with upgrade.enabled" .Values.upgrade.from | toString }}
+{{- if not (regexMatch "^[0-9]{10}\\.[0-9]{2}$" $from) }}{{ fail (printf "upgrade.from must look like 2024100711.04, not %q" $from) }}{{ end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "psa-moodle.fullname" . }}-upgrade
+  labels:
+    {{- include "psa-moodle.componentLabels" (list . "upgrade") | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+    psa-moodle/deploy-run: {{ .Values.upgrade.runId | default "" | toString | quote }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.upgrade.deadlineSeconds }}
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        {{- include "psa-moodle.componentLabels" (list . "upgrade") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- with .Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: upgrade
+          image: {{ include "psa-moodle.image.php" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              cd /var/www/html
+              fence=/var/www/moodledata/climaintenance.html
+              [ -f "$fence" ] || { echo "[upgrade] REFUSED: the site is not in CLI maintenance (no $fence)"; exit 1; }
+              if grep -q 'rp-backup-fence' "$fence"; then
+                echo "[upgrade] REFUSED: that is the nightly backup's pause page, not the window's maintenance"; exit 1
+              fi
+              code=$(sed -nE 's/^\$version *= *([0-9.]+).*/\1/p' version.php)
+              db=$(php admin/cli/cfg.php --name=version)
+              echo "[upgrade] database $db, image code $code, expected start $UPGRADE_FROM"
+              [ "$db" = "$UPGRADE_FROM" ] || { echo "[upgrade] REFUSED: the database is not at $UPGRADE_FROM"; exit 1; }
+              rc=0; php admin/cli/upgrade.php --is-pending || rc=$?
+              [ "$rc" = 2 ] || { echo "[upgrade] REFUSED: Moodle reports no upgrade pending (exit $rc)"; exit 1; }
+              start=$(date +%s)
+              php admin/cli/upgrade.php --non-interactive
+              echo "[upgrade] upgrade.php finished in $(( $(date +%s) - start )) s"
+              rc=0; php admin/cli/upgrade.php --is-pending || rc=$?
+              [ "$rc" = 0 ] || { echo "[upgrade] FAILED: an upgrade is still pending (exit $rc)"; exit 1; }
+              after=$(php admin/cli/cfg.php --name=version)
+              [ "$after" = "$code" ] || { echo "[upgrade] FAILED: the database is at $after, not $code"; exit 1; }
+              [ -f "$fence" ] || echo "[upgrade] WARNING: maintenance mode is no longer on"
+              echo "[upgrade] OK: database at $after ($(php admin/cli/cfg.php --name=release)), nothing pending"
+          env:
+            {{- include "psa-moodle.appEnv" . | nindent 12 }}
+            - name: UPGRADE_FROM
+              value: {{ $from | quote }}
+          resources:
+            {{- toYaml .Values.upgrade.resources | nindent 12 }}
+          volumeMounts:
+            - name: moodledata
+              mountPath: /var/www/moodledata
+            - name: localcache
+              mountPath: /mnt/ramdisk
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: moodledata
+          persistentVolumeClaim:
+            claimName: {{ include "psa-moodle.fullname" . }}-moodledata
+        - name: localcache
+          emptyDir:
+            medium: Memory
+            sizeLimit: 512Mi
+{{- end }}

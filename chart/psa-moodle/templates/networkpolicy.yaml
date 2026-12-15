@@ -68,7 +68,7 @@ spec:
         - protocol: TCP
           port: {{ .Values.php.service.port }}
 ---
-# php + cron + install → Valkey (6379).
+# php + cron + install + upgrade → Valkey (6379).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -86,12 +86,12 @@ spec:
             matchExpressions:
               - { key: app.kubernetes.io/name, operator: In, values: [{{ include "psa-moodle.name" . }}] }
               - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name }}] }
-              - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install] }
+              - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install, upgrade] }
       ports:
         - protocol: TCP
           port: 6379
 ---
-# php + cron + install → Postgres (5432). The Crunchy operator labels its
+# php + cron + install + upgrade → Postgres (5432). The Crunchy operator labels its
 # instance pods with postgres-operator.crunchydata.com/cluster=<clusterName>.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -110,7 +110,7 @@ spec:
             matchExpressions:
               - { key: app.kubernetes.io/name, operator: In, values: [{{ include "psa-moodle.name" . }}] }
               - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name }}] }
-              - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install, backup-integrity, moodledata-backup] }
+              - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install, upgrade, backup-integrity, moodledata-backup] }
       ports:
         - protocol: TCP
           port: 5432
@@ -182,7 +182,7 @@ spec:
         - protocol: TCP
           port: {{ .Values.php.service.port }}
 ---
-# php + cron + install → Valkey (6379) — egress side.
+# php + cron + install + upgrade → Valkey (6379) — egress side.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -194,7 +194,7 @@ spec:
     matchExpressions:
       - { key: app.kubernetes.io/name, operator: In, values: [{{ include "psa-moodle.name" . }}] }
       - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name }}] }
-      - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install] }
+      - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install, upgrade] }
   policyTypes: [Egress]
   egress:
     - to:
@@ -205,7 +205,7 @@ spec:
         - protocol: TCP
           port: 6379
 ---
-# php + cron + install + backup ops → Postgres (5432) — egress side.
+# php + cron + install + upgrade + backup ops → Postgres (5432) — egress side.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -217,7 +217,7 @@ spec:
     matchExpressions:
       - { key: app.kubernetes.io/name, operator: In, values: [{{ include "psa-moodle.name" . }}] }
       - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name }}] }
-      - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install, backup-integrity, moodledata-backup] }
+      - { key: app.kubernetes.io/component, operator: In, values: [php, cron, install, upgrade, backup-integrity, moodledata-backup] }
   policyTypes: [Egress]
   egress:
     - to:

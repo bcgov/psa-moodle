@@ -1,9 +1,10 @@
 # deploy-950003 — the replatform's ONLY deploy path into a 950003 namespace (runbook C13, S7, S11, S13, S15).
 #
 # Run by hand. Each target is a GitHub environment (950003-dev, 950003-test, 950003-prod) that must have required
-# reviewers; the job waits for one before it touches the cluster. Nothing triggers it automatically, it never runs
-# upgrade.php, it deploys images by digest only (from build-exact), and it refuses unless the target database's Moodle
-# version equals the image's code (Moodle's own `upgrade.php --is-pending`, run from the new php image).
+# reviewers; the job waits for one before it touches the cluster. Nothing triggers it automatically, it deploys images by
+# digest only (from build-exact), and every profile but upgrade refuses unless the target database's Moodle version
+# equals the image's code (Moodle's own `upgrade.php --is-pending`, run from the new php image). Only the upgrade profile
+# runs upgrade.php, and only from the exact version given in upgrade_from.
 #
 # Every run is fully specified (no --reuse-values): values-950003-<env>.yaml, the dev size overlay, the profile, the
 # site host and the digests (review V1008). Profiles:
@@ -17,6 +18,10 @@
 #   commit         outbound on, external egress on, cron on, nightly backup scheduled (S11: record it in the window log
 #                  FIRST)
 #   fenced         migration.state=fenced (S13 writer fence; verify-fenced.sh must pass)
+#   upgrade        a Moodle upgrade in a window (docs/moodle-security-update-4.5.17.md): as precommit, plus the chart's
+#                  upgrade Job (job-upgrade.yaml) running admin/cli/upgrade.php after the rollout. Refuses unless the
+#                  site is in CLI maintenance, the database is at upgrade_from and the new code is newer. The site stays
+#                  in maintenance; reopening is a commit run plus `maintenance.php --disable`.
 # site_host: `temporary` keeps the values file's temporary wwwroot; `public` sets the PUBLIC_WWWROOT variable (from
 # CP3). The chart's own Route always keeps the temporary hostname. A run that would move a deployed public wwwroot back
 # to the temporary one stops unless allow_host_change is set.
@@ -35,10 +40,10 @@ on:
         type: choice
         options: [950003-dev, 950003-test, 950003-prod]
       profile:
-        description: bootstrap | empty-install (dev only) | precommit | review (CP3 SSO) | commit (S11, record it first) | fenced (S13)
+        description: bootstrap | empty-install (dev only) | precommit | review (CP3 SSO) | commit (S11, record it first) | fenced (S13) | upgrade (window)
         required: true
         type: choice
-        options: [bootstrap, empty-install, precommit, review, commit, fenced]
+        options: [bootstrap, empty-install, precommit, review, commit, fenced, upgrade]
       site_host:
         description: temporary (the values file's wwwroot) or public (PUBLIC_WWWROOT, from CP3)
         required: true
@@ -66,6 +71,10 @@ on:
       ops_digest:
         description: ops image digest (sha256:...) from build-exact (backup jobs)
         required: true
+      upgrade_from:
+        description: upgrade profile only, the database's Moodle version now (e.g. 2024100711.04); empty otherwise
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -77,7 +86,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.profile == 'upgrade' && 90 || 45 }}
     environment: ${{ inputs.environment }}
     env:
       ENV_SHORT: ${{ inputs.environment == '950003-prod' && 'prod' || inputs.environment == '950003-test' && 'test' || 'dev' }}
@@ -93,6 +102,7 @@ jobs:
       IN_PHP_DIGEST: ${{ inputs.php_digest }}
       IN_PROFILE: ${{ inputs.profile }}
       IN_SITE_HOST: ${{ inputs.site_host }}
+      IN_UPGRADE_FROM: ${{ inputs.upgrade_from }}
       IN_WEB_DIGEST: ${{ inputs.web_digest }}
       V_ALERT_TO: ${{ vars.ALERT_TO }}
       V_FENCE_SERVICE: ${{ vars.FENCE_SERVICE }}
@@ -128,6 +138,15 @@ jobs:
           fi
           if [ "$IN_SITE_HOST" = public ] && [ -z "$V_PUBLIC_WWWROOT" ]; then
             echo "::error::site_host=public needs the environment variable PUBLIC_WWWROOT"; exit 1
+          fi
+          if [ "$IN_PROFILE" = upgrade ]; then
+            [[ "$IN_UPGRADE_FROM" =~ ^[0-9]{10}\.[0-9]{2}$ ]] \
+              || { echo "::error::upgrade needs upgrade_from, the database's Moodle version now, like 2024100711.04"; exit 1; }
+            # Outbound stays off during the upgrade, so the guard makes only REVIEWER_ADMINS site admins, and upgrade.php
+            # runs its last steps as get_admin().
+            [ -n "$V_REVIEWER_ADMINS" ] || { echo "::error::upgrade needs REVIEWER_ADMINS (upgrade.php needs a site admin)"; exit 1; }
+          elif [ -n "$IN_UPGRADE_FROM" ]; then
+            echo "::error::upgrade_from is only for the upgrade profile"; exit 1
           fi
 
       - name: Install helm
@@ -165,6 +184,8 @@ jobs:
             review)        prof=(--set migration.state=normal --set moodle.outbound=off --set networkPolicy.externalEgress=on --set install.enabled=false --set cron.enabled=false --set backup.moodledata.suspended=true) ;;
             commit)        prof=(--set migration.state=normal --set moodle.outbound=on --set networkPolicy.externalEgress=on --set install.enabled=false --set cron.enabled=true --set backup.moodledata.suspended=false) ;;
             fenced)        prof=(--set migration.state=fenced --set migration.fenceService="$V_FENCE_SERVICE" --set install.enabled=false) ;;
+            upgrade)       prof=(--set migration.state=normal "${off[@]}" --set install.enabled=false --set cron.enabled=false --set backup.moodledata.suspended=true
+                                 --set upgrade.enabled=true --set-string "upgrade.from=$IN_UPGRADE_FROM" --set-string "upgrade.runId=$GITHUB_RUN_ID") ;;
           esac
           [ "$IN_SITE_HOST" = public ] && prof+=(--set "moodle.wwwroot=$V_PUBLIC_WWWROOT")
           {
@@ -196,8 +217,8 @@ jobs:
             echo "::error::this run would move the deployed public wwwroot back to $new_root; set allow_host_change to do that"; exit 1
           fi
 
-      - name: Version check (S7) — the database must already be at the image's version
-        if: inputs.profile == 'precommit' || inputs.profile == 'review' || inputs.profile == 'commit'
+      - name: Version check (S7) — the database must be at the image's version (upgrade profile — at upgrade_from)
+        if: inputs.profile == 'precommit' || inputs.profile == 'review' || inputs.profile == 'commit' || inputs.profile == 'upgrade'
         run: |
           php='select(.kind == "Deployment" and .metadata.labels."app.kubernetes.io/component" == "php")'
           image=$(yq -r "$php | .spec.template.spec.containers[0].image" /tmp/rendered.yaml)
@@ -205,11 +226,23 @@ jobs:
           secret=$(yq -r "$php | .spec.template.spec.containers[0].env[] | select(.name == \"DB_HOST\") | .valueFrom.secretKeyRef.name" /tmp/rendered.yaml)
           oc get secret "$secret" -n "$NS" >/dev/null 2>&1 \
             || { echo "::error::database secret $secret not found: load the database before deploying (§13.2)"; exit 1; }
-          overrides=$(jq -n --arg img "$image" --arg s "$secret" --arg pull "$pull" '{spec: {restartPolicy: "Never",
+          if [ "$IN_PROFILE" = upgrade ]; then
+            # The window has closed the site with CLI maintenance (and it isn't the nightly backup's pause page).
+            pod=$(oc get pods -n "$NS" -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=php" \
+                  --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+            [ -n "$pod" ] || { echo "::error::upgrade: no running php pod to check maintenance mode on"; exit 1; }
+            oc exec -n "$NS" "$pod" -c php -- sh -c 'f=/var/www/moodledata/climaintenance.html; test -f "$f" && ! grep -q rp-backup-fence "$f"' \
+              || { echo "::error::upgrade: the site is not in CLI maintenance (run admin/cli/maintenance.php --enable first)"; exit 1; }
+            # shellcheck disable=SC2016  # expanded by the check pod's shell, not here
+            cmd='cd /var/www/html; echo "db-version=$(php admin/cli/cfg.php --name=version)"; grep -m1 "^.version " version.php; php admin/cli/upgrade.php --is-pending; echo "is-pending-exit=$?"'
+          else
+            cmd='php /var/www/html/admin/cli/upgrade.php --is-pending'
+          fi
+          overrides=$(jq -n --arg img "$image" --arg s "$secret" --arg pull "$pull" --arg cmd "$cmd" '{spec: {restartPolicy: "Never",
             imagePullSecrets: (if $pull == "" then [] else [{name: $pull}] end),
             volumes: [{name: "data", emptyDir: {}}, {name: "cache", emptyDir: {}}],
             containers: [{name: "version-check", image: $img,
-              command: ["php", "/var/www/html/admin/cli/upgrade.php", "--is-pending"],
+              command: ["sh", "-c", $cmd],
               env: ([["DB_HOST","host"],["DB_PORT","port"],["DB_NAME","dbname"],["DB_USER","user"],["DB_PASSWORD","password"]]
                     | map({name: .[0], valueFrom: {secretKeyRef: {name: $s, key: .[1]}}}))
                    + [{name: "MOODLE_WWWROOT", value: "https://version-check.invalid"}, {name: "CACHE_HOST", value: "127.0.0.1"},
@@ -219,13 +252,37 @@ jobs:
           out=$(oc run "version-check-${GITHUB_RUN_ID}" -n "$NS" --rm -i --restart=Never --image="$image" \
                   --overrides="$overrides" --pod-running-timeout=5m 2>&1) || true
           echo "$out" | tail -5
-          echo "$out" | grep -q 'No upgrade needed' \
-            || { echo "::error::the database is not at the image's Moodle version (or could not be read): refusing (S7)"; exit 1; }
+          if [ "$IN_PROFILE" = upgrade ]; then
+            db=$(sed -n 's/^db-version=//p' <<< "$out" | tail -1)
+            code=$(sed -nE 's/^.version *= *([0-9.]+).*/\1/p' <<< "$out" | head -1)
+            pending=$(sed -n 's/^is-pending-exit=//p' <<< "$out" | tail -1)
+            echo "database ${db:-?}, new code ${code:-?}, upgrade.php --is-pending exit ${pending:-?}"
+            [ "$db" = "$IN_UPGRADE_FROM" ] \
+              || { echo "::error::the database is at ${db:-?}, not upgrade_from $IN_UPGRADE_FROM: refusing"; exit 1; }
+            if ! { [ "$pending" = 2 ] && [ -n "$code" ] && awk -v a="$code" -v b="$db" 'BEGIN { exit !(a + 0 > b + 0) }'; }; then
+              echo "::error::the new code (${code:-?}) is not an upgrade from $db: refusing"; exit 1
+            fi
+          else
+            echo "$out" | grep -q 'No upgrade needed' \
+              || { echo "::error::the database is not at the image's Moodle version (or could not be read): refusing (S7)"; exit 1; }
+          fi
 
-      - name: Helm upgrade --install (no upgrade.php, ever)
+      - name: Helm upgrade --install (upgrade.php only in the upgrade profile's Job)
+        id: helm
         run: |
           mapfile -t args < /tmp/helm-args
-          helm upgrade --install "$RELEASE" chart/psa-moodle -n "$NS" "${args[@]}" --wait --timeout 15m
+          # The upgrade profile's Job is a post-upgrade hook, so Helm waits for it too (its own deadline is 60 minutes).
+          t=15m; [ "$IN_PROFILE" = upgrade ] && t=75m
+          helm upgrade --install "$RELEASE" chart/psa-moodle -n "$NS" "${args[@]}" --wait --timeout "$t"
+
+      - name: Upgrade Job log (upgrade profile)
+        if: always() && inputs.profile == 'upgrade' && steps.helm.outcome != 'skipped'
+        run: |
+          run=$(oc get job "$RELEASE-upgrade" -n "$NS" -o jsonpath='{.metadata.annotations.psa-moodle/deploy-run}' 2>/dev/null) \
+            || { echo "no upgrade Job: Helm stopped before running it"; exit 0; }
+          [ "$run" = "$GITHUB_RUN_ID" ] || { echo "the upgrade Job there is from run ${run:-?}, not this one: Helm stopped before running it"; exit 0; }
+          oc get job "$RELEASE-upgrade" -n "$NS" -o jsonpath='{"succeeded="}{.status.succeeded}{" failed="}{.status.failed}{"\n"}'
+          oc logs "job/$RELEASE-upgrade" -n "$NS" --tail=-1 || true
 
       - name: Verify the profile
         run: |
@@ -251,8 +308,14 @@ jobs:
               oc get secret "$pg-pguser-moodle" "$pg-pguser-moodle-backup" -n "$NS" -o name 2>/dev/null \
                 || oc get secret -n "$NS" -o name | grep -- "$pg-pguser-"
               ;;
-            empty-install|precommit|review|commit)
+            empty-install|precommit|review|commit|upgrade)
               expect=$([ "$IN_PROFILE" = commit ] && echo off || echo on)
+              if [ "$IN_PROFILE" = upgrade ]; then
+                [ "$(oc get job "$RELEASE-upgrade" -n "$NS" -o jsonpath='{.metadata.annotations.psa-moodle/deploy-run} {.status.succeeded}')" = "$GITHUB_RUN_ID 1" ] \
+                  || { echo "::error::upgrade profile: this run's upgrade Job did not succeed"; exit 1; }
+                [ "$(oc get deploy "$RELEASE-cron" -n "$NS" -o jsonpath='{.spec.replicas}')" = 0 ] \
+                  || { echo "::error::upgrade profile: cron is running"; exit 1; }
+              fi
               if [ "$IN_PROFILE" = review ]; then   # V1204: HTTPS out for the SSO exchange, never SMTP, no cron
                 oc get networkpolicy "$RELEASE-allow-app-https-egress" -n "$NS" -o name \
                   || { echo "::error::review profile: php has no HTTPS egress policy"; exit 1; }
@@ -279,5 +342,6 @@ jobs:
             echo "- web \`$IN_WEB_DIGEST\`"
             echo "- cron \`$IN_CRON_DIGEST\`"
             echo "- ops \`$IN_OPS_DIGEST\`"
+            [ "$IN_PROFILE" != upgrade ] || echo "- upgrade from \`$IN_UPGRADE_FROM\`"
             echo "- result: ${{ job.status }}"
           } >> "$GITHUB_STEP_SUMMARY"
