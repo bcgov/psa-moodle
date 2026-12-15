@@ -15,7 +15,7 @@ FROM ${PHP_IMAGE} AS src
 # stopped at 1.30.6 / 1.31.7 and will not get security fixes. Same digest on ghcr.io/nginx/nginx-unprivileged.
 # Pinned by multi-arch index digest so a rebuild cannot silently change the base.
 # 1.30.8 (2026-11) also fixes CVE-2026-132779 (TLS 1.3 ssl_early_data CPU use; not exposed here: TLS ends at the router).
-FROM docker.io/nginx/nginx-unprivileged:1.30.8-alpine-slim@sha256:04c98c78c1de60ddeada00d7d2207dcd146ecd07b61b9941c9a5799cfb258d28
+FROM docker.io/nginx/nginx-unprivileged:1.30.8-alpine-slim@sha256:b0e2380aaf8e6e64528e8e3bd2ca580c358b510388395d65aead739a0eb56b7b
 
 # nginx-unprivileged runs as UID 101 ("nginx") by default and listens on 8080.
 USER 0
