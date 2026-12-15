@@ -249,8 +249,20 @@ jobs:
                       {name: "MOODLE_OUTBOUND", value: "off"}, {name: "MOODLE_INSTALL_ENABLED", value: "false"}],
               volumeMounts: [{name: "data", mountPath: "/var/www/moodledata"}, {name: "cache", mountPath: "/mnt/ramdisk"}],
               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}}]}}')
-          out=$(oc run "version-check-${GITHUB_RUN_ID}" -n "$NS" --rm -i --restart=Never --image="$image" \
-                  --overrides="$overrides" --pod-running-timeout=5m 2>&1) || true
+          # Read the finished pod's log, not an attached stream: `oc run -i` can attach after the first lines are
+          # printed, and lost the database version line in the dev rehearsal (2026-12-15).
+          vc="version-check-${GITHUB_RUN_ID}"
+          oc delete pod "$vc" -n "$NS" --ignore-not-found >/dev/null
+          oc run "$vc" -n "$NS" --restart=Never --image="$image" --overrides="$overrides" >/dev/null
+          phase=
+          for _ in $(seq 1 100); do
+            phase=$(oc get pod "$vc" -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=
+            case "$phase" in Succeeded|Failed) break ;; esac
+            sleep 3
+          done
+          out=$(oc logs "$vc" -n "$NS" 2>&1) || out=
+          oc delete pod "$vc" -n "$NS" --wait=false >/dev/null 2>&1 || true
+          case "$phase" in Succeeded|Failed) echo "version-check pod: $phase" ;; *) echo "version-check pod: still ${phase:-unknown} after 5 minutes" ;; esac
           echo "$out" | tail -5
           if [ "$IN_PROFILE" = upgrade ]; then
             db=$(sed -n 's/^db-version=//p' <<< "$out" | tail -1)
