@@ -257,7 +257,8 @@ jobs:
             code=$(sed -nE 's/^.version *= *([0-9.]+).*/\1/p' <<< "$out" | head -1)
             pending=$(sed -n 's/^is-pending-exit=//p' <<< "$out" | tail -1)
             echo "database ${db:-?}, new code ${code:-?}, upgrade.php --is-pending exit ${pending:-?}"
-            [ "$db" = "$IN_UPGRADE_FROM" ] \
+            # Compared as numbers: Moodle stores 2024100717.00 as 2024100717 (dev rehearsal, 2026-12-15).
+            awk -v a="${db:-x}" -v b="$IN_UPGRADE_FROM" 'BEGIN { exit !(a ~ /^[0-9.]+$/ && a + 0 == b + 0) }' \
               || { echo "::error::the database is at ${db:-?}, not upgrade_from $IN_UPGRADE_FROM: refusing"; exit 1; }
             if ! { [ "$pending" = 2 ] && [ -n "$code" ] && awk -v a="$code" -v b="$db" 'BEGIN { exit !(a + 0 > b + 0) }'; }; then
               echo "::error::the new code (${code:-?}) is not an upgrade from $db: refusing"; exit 1

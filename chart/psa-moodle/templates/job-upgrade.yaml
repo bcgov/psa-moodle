@@ -53,6 +53,8 @@ spec:
             - |
               set -eu
               cd /var/www/html
+              # Moodle stores versions as numbers: 2024100717.00 is saved as 2024100717 (dev rehearsal, 2026-12-15).
+              same() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 == b + 0) }'; }
               fence=/var/www/moodledata/climaintenance.html
               [ -f "$fence" ] || { echo "[upgrade] REFUSED: the site is not in CLI maintenance (no $fence)"; exit 1; }
               if grep -q 'rp-backup-fence' "$fence"; then
@@ -61,7 +63,7 @@ spec:
               code=$(sed -nE 's/^\$version *= *([0-9.]+).*/\1/p' version.php)
               db=$(php admin/cli/cfg.php --name=version)
               echo "[upgrade] database $db, image code $code, expected start $UPGRADE_FROM"
-              [ "$db" = "$UPGRADE_FROM" ] || { echo "[upgrade] REFUSED: the database is not at $UPGRADE_FROM"; exit 1; }
+              same "$db" "$UPGRADE_FROM" || { echo "[upgrade] REFUSED: the database is not at $UPGRADE_FROM"; exit 1; }
               rc=0; php admin/cli/upgrade.php --is-pending || rc=$?
               [ "$rc" = 2 ] || { echo "[upgrade] REFUSED: Moodle reports no upgrade pending (exit $rc)"; exit 1; }
               start=$(date +%s)
@@ -70,7 +72,7 @@ spec:
               rc=0; php admin/cli/upgrade.php --is-pending || rc=$?
               [ "$rc" = 0 ] || { echo "[upgrade] FAILED: an upgrade is still pending (exit $rc)"; exit 1; }
               after=$(php admin/cli/cfg.php --name=version)
-              [ "$after" = "$code" ] || { echo "[upgrade] FAILED: the database is at $after, not $code"; exit 1; }
+              same "$after" "$code" || { echo "[upgrade] FAILED: the database is at $after, not $code"; exit 1; }
               [ -f "$fence" ] || echo "[upgrade] WARNING: maintenance mode is no longer on"
               echo "[upgrade] OK: database at $after ($(php admin/cli/cfg.php --name=release)), nothing pending"
           env:
