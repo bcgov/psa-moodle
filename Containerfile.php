@@ -91,6 +91,9 @@ RUN test "$(openssl x509 -in /usr/local/share/ca-certificates/SwissSign_RSA_TLS_
  && update-ca-certificates
 
 # install-php-extensions (mlocati) handles GD configure flags, pecl quirks, etc.
+# timezonedb (PECL) replaces PHP's built-in time-zone data. PHP 8.3.37's own copy (2026.1) still moves America/Vancouver
+# to UTC-8 in winter, so Moodle showed BC times an hour behind (found 2026-12-02 on soak night 1). The check
+# after the install stops the build if Vancouver isn't UTC-7 in December. Same in Containerfile.cron.
 ADD https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions /usr/local/bin/
 RUN chmod +x /usr/local/bin/install-php-extensions \
  && install-php-extensions \
@@ -105,7 +108,11 @@ RUN chmod +x /usr/local/bin/install-php-extensions \
       soap \
       xsl \
       zip \
-      redis
+      redis \
+      timezonedb
+RUN php -m | grep -qx timezonedb \
+ && php -r 'exit((new DateTime("2026-12-16 12:00", new DateTimeZone("America/Vancouver")))->format("P") === "-07:00" ? 0 : 1);' \
+ || { echo "PHP's time-zone data still puts America/Vancouver at UTC-8 in winter (BC is on UTC-7 all year)" >&2; exit 1; }
 
 # php-fpm-healthcheck for liveness/readiness probes.
 # `chmod 755` (not `+x`): ADD downloads with mode 600, so `+x` alone would only
