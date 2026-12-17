@@ -1,7 +1,8 @@
 # Moodle security update: 4.5.11+ → 4.5.17 (950003 test and prod)
 
-**Status: DRAFT plan, Tuesday 15 December 2026.** Nothing is built or deployed. Each cluster step, push and workflow run
-needs the owner's go. Times are Pacific.
+**Status: rehearsed in dev, 15 and 16 December 2026; ready for test's and prod's windows.**
+- Images built from `21261aa` (php `c402ad45`, web `d3afdfbf`, cron `4cc83b8d`); tooling at `3fa0465`.
+- Each cluster step, push and workflow run needs the owner's go; each window has its own. Times are Pacific.
 
 ## 1. Why now
 
@@ -39,8 +40,23 @@ merges and fixes to the view and change-grade permission checks.
 | `local_psaelmsync` | `ce1e3b32` + hotfix H1 | unchanged (see below) |
 | `block_course_search`, `theme_bcgovpsa`, `mod_pathcurator` | pinned | unchanged (already upstream's HEAD) |
 | `report_allbackups` | `a816aa7b` | unchanged (upstream has only features and CI since) |
+| PHP time-zone data | PHP's own 2026.1: America/Vancouver at UTC−8 in winter | **PECL `timezonedb` 2026.6**: UTC−7 all year |
 | PHP 8.3.37, nginx, Valkey, Postgres 15 | | unchanged |
 
+- **Times shown move one hour later, and become right.**
+  - The issue was recorded on soak night 1 (2 December; replatform runbook): BC is on UTC−7 all year, but PHP's own
+    data still moved Vancouver to UTC−8 for the winter, so both stacks showed BC times an hour behind.
+  - The site time zone is America/Vancouver, and 1,205 users use the site default (count of 2 December).
+  - Stored times don't change; only how they're shown does. A date someone typed while times were shown an hour behind
+    was saved an hour later than they typed, and was always applied at that saved time. From now on it shows as that
+    time.
+  - **Moodle's scheduled times run an hour earlier in real time.** Their hours are in Moodle's time, which has been an
+    hour behind BC's.
+    - Prod's automated course backups (set to 22:00 on 10 Dec, running at 23:00 PT until now) will start at 22:00 PT,
+      still well clear of the 02:30 nightly backup.
+    - The Kubernetes CronJobs (the 02:30 nightly backup and the others) don't move: the cluster's time-zone data already
+      had BC at UTC−7.
+  - The image build refuses to finish unless Vancouver is at −07:00 in December.
 - **Test comes back into line.** It moves from `.03` to 4.5.17 with prod, so `.mbz` course moves keep working.
 - **The database upgrade is light.**
   - Core has one step after prod's version (`2024100711.05`: H5P content dependencies rebuilt lazily).
@@ -54,7 +70,7 @@ merges and fixes to the view and change-grade permission checks.
 
 ## 3. Tooling changes (in this repository; local tests and lint first, pushed on the owner's go)
 
-Done locally on 15 Dec, not committed:
+Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
 
 1. **`ops/replatform/exact-code.json`: a release target, `release-4.5.17`** (`kind: "release"`).
    - Core commit `9bf85a81` (the v4.5.17 tag object is `18f438f1`; the builder checks out commits), `mod_hvp`
@@ -82,7 +98,8 @@ Done locally on 15 Dec, not committed:
 4. **`deploy-950003.yml`: profile `upgrade` and input `upgrade_from`** (the tenth input).
    - As `precommit` (outbound off, external egress off, cron off, nightly set suspended) plus the Job.
    - Refuses unless `upgrade_from` looks like a Moodle version, `REVIEWER_ADMINS` is set (outbound off makes only
-     them admins, and `upgrade.php` ends with `get_admin()`), a running php pod shows CLI maintenance, and the version
+     them admins, and `upgrade.php` ends with `get_admin()`; the owner's id 69 in all three environments since
+     16 Dec), a running php pod shows CLI maintenance, and the version
      check pod reports the database at `upgrade_from` with newer code and an upgrade pending. `upgrade_from` is refused
      with any other profile.
    - Helm's timeout is 75 minutes for this profile (the job's 90); the Job's log is printed whatever the outcome (the Job
@@ -92,6 +109,18 @@ Done locally on 15 Dec, not committed:
 5. **Found on the way (for the NetworkPolicy review, §12 step 6):** the deploy workflow's version-check pod (`oc run`)
    carries no psa-moodle labels, so it reaches Postgres only through legacy's namespace-wide `allow-all-internal`
    policy. Removing that policy would break every deploy's version check; label the pod or add a rule first.
+6. **`7741df7`: versions compared as numbers.** Moodle saves `2024100717.00` as `2024100717`. The Job compared them
+   as text and reported a failure after `upgrade.php` had succeeded (pass 1).
+7. **`2feeae8`: the version check reads the finished pod's log.** `oc run -i` sometimes attached after the first lines
+   and lost the database version (pass 2's first try stopped there, changing nothing).
+8. **`21261aa`: the php and cron images carry `timezonedb`** (§2). The release was rebuilt and scanned; the code tree
+   is unchanged.
+9. **`3fa0465`: fewer connections from the GitHub runner** (see "If the cluster refuses connections", §4).
+   - The version check polls every 10 s, not every 3 s.
+   - Helm retries once, after 90 s, only when the cluster API was unreachable. It never retries once this run's upgrade
+     Job exists (a second Helm run would delete it mid-upgrade), or when it can't confirm the Job doesn't exist.
+   - The verify step starts with a 50 s wait.
+   - Tested: actionlint; the Helm step run against stub `helm` and `oc` through seven cases.
 
 ## 4. The window (test, then prod; each with its own go)
 
@@ -100,38 +129,86 @@ Done locally on 15 Dec, not committed:
   verified).
 - It has to run before maintenance is on, because the backup skips while `climaintenance.html` exists.
 - The fence page (`maintenance-message`) is scaled back to 1. The rollback's `fenced` deploy points the Routes at it.
+- Every deploy uses the digests from `21261aa`, the same for test and prod.
+- At least 2 minutes between deploys (see "If the cluster refuses connections").
 
 | Step | Action | Check |
 |---|---|---|
 | W1 | `admin/cli/maintenance.php --enable` (CLI maintenance: writes `climaintenance.html`, which the upgrade Job requires), then wait for running tasks to finish | Public pages show the maintenance page; no cron or ad hoc PHP processes |
 | W2 | `pg_dump -Fc` of the database (prod about 90 MB) into the private run folder, with a SHA-256 taken in the pod | Checksums match locally; `pg_restore --list` reads it |
-| W3 | `deploy-950003` profile `upgrade`, new digests, `upgrade_from` = the version recorded before W1 (test `2024100711.03`, prod `2024100711.04`) | The Job's log ends `OK: database at 2024100717.00`; nothing pending |
+| W3 | `deploy-950003` profile `upgrade`, new digests, `upgrade_from` = the version recorded before W1 (test `2024100711.03`, prod `2024100711.04`) | The Job's log ends `OK: database at 2024100717 (4.5.17 (Build: 20261207)), nothing pending` |
 | W4 | `review` profile, same digests (HTTPS out for SSO; outbound still off, so only the reviewer admins are admins). Then `maintenance.php --enableold` and delete `climaintenance.html` (in that order, so the site is never open) | Only admins get in |
 | W5 | Checks, below | All pass |
-| W6 | `commit` profile, same digests (outbound and cron on, nightly set scheduled), still in web maintenance. Test email to the owner (id 69); run the psaelmsync task once | Email arrives; the task's log is clean |
+| W6 | `commit` profile, same digests (outbound and cron on, nightly set scheduled), still in web maintenance. Test email to the owner (id 69); run the psaelmsync task once; the backup and restore check | Email arrives; the task's log is clean; the course restores |
 | **GNG** | **Go/no-go: reopen?** | |
 | W7 | `maintenance.php --disable` | Both hostnames 200 for users; the next cron run is clean |
 
-**W5 checks:**
+**W5 checks** (signed in as id 69; cron is off):
 - Admin notifications: no plugin missing from disk, nothing to upgrade.
-- SSO sign-in.
-- Open a course with H5P content (both `mod_hvp` and core H5P), a quiz and an assignment.
-- Back up one course to `.mbz` and restore it.
-- (W6, once outbound is on: the psaelmsync task and the test email.)
+- SSO sign-in. Test's window is the first real check: dev's database is prod's copy, so its SSO points at prod's login
+  service with prod's client, and dev can't test it.
+- Open a course with H5P content (both `mod_hvp` and core H5P), a quiz and an assignment: test course 74, prod course
+  202.
+- Displayed times match the clock in BC (the `timezonedb` change, §2).
+
+**W6's backup and restore check** (cron is on, so it runs here, not in W5):
+- Backups and restores run as ad hoc tasks (`enableasyncbackup`), and cron is at 0 until `commit`. Started in W5, they
+  only queue.
+- Back up one course to `.mbz`, then restore it into a new, hidden course, and delete that course afterwards.
+- Not a course with a Path Curator activity: the plugin has no backup code, so its courses can't be backed up (test
+  course 90 and one prod course; a fix is planned).
+- Dev, 16 Dec: course 92's backup task ran in 74 s.
 
 **Rollback:** written now, rehearsed in dev.
 - **Before reopening:**
   1. `deploy-950003` `fenced` with the old digests (prod php `eee36da0`, cron `c2022e59`).
   2. Drop and recreate the `moodle` database.
   3. `pg_restore` W2's dump, then `scripts/ops/backup-role-grants.sql`, as in the cutover's §13.2.
-  4. Purge caches; the `precommit` or `commit` profile with the old digests.
+  4. Purge caches (Valkey holds 4.5.17's entries); the `precommit` or `commit` profile with the old digests.
+- Recreating the database: `pgaudit` and `pg_stat_statements` already come from `template1`, so create them with
+  `IF NOT EXISTS`.
+- Rehearsed twice in dev:
+  - 15 Dec: 3 min 46 s from the fenced deploy to the checks, including one failed first attempt (the extension above).
+  - 16 Dec: fenced deploy 67 s, database recreated and restored in 33 s.
+  - Both times, all 511 tables' row counts matched the dump.
 - moodledata needs nothing: a point upgrade changes only caches there.
 - No data is lost, because W2 was taken in maintenance.
 - pgBackRest (the on-demand set's restore point) is the second line.
 - **After reopening:** fix forward. Rolling back would lose what users have written since.
 
-**Expected outage:** 30 to 45 minutes per environment; the dev rehearsal gives the real figure. Prod's window runs
-after hours, before the nightly backup at about 01:30.
+**Expected outage:** about 30 minutes per environment, mostly the checks.
+- The scripted part took about 10 minutes in dev (pass 3):
+  - the dump: 17 s, plus about 50 s for the local copy and its checksum;
+  - the upgrade deploy: 200 s, of which `upgrade.php` took 16 s;
+  - the 2-minute gap between deploys;
+  - the review deploy: 132 s;
+  - CLI maintenance on to web maintenance: 8 minutes in all.
+- Then the W5 checks, `commit` (about 85 s), and the W6 checks.
+- Prod's window runs after hours, before the nightly backup at about 01:30.
+
+**If the cluster refuses connections:**
+- **What it looks like:** a deploy run fails with `connection refused`, `i/o timeout` or `TLS handshake timeout` from
+  the cluster API, or the build's scan can't reach Artifactory.
+- **The cause:** the firewall between GitHub's runners and BC Gov allows about 50 connections per 50 s. Bursts of runs
+  trip it.
+  - On 16 Dec, five deploys in 17 minutes did.
+  - A run makes about 20 connections in its version check and 22 in its verify step (measured).
+- **Don't rerun straight away.** From the Mac (read-only), first check:
+  - Helm's history: was a revision recorded?
+  - the upgrade Job: its `psa-moodle/deploy-run` annotation (the run ID) and status;
+  - the database version and maintenance state.
+- **Then, by where the run stopped:**
+  - **Before Helm** (login, version check): nothing changed. Wait 2 minutes or more and rerun the same profile.
+  - **In Helm, and this run's upgrade Job exists:** don't run Helm again, since a second run deletes the Job. Follow
+    the Job to the end (`oc logs job/psa-moodle-upgrade`).
+    - Succeeded: the database is upgraded; go on to W4.
+    - Failed: roll back.
+    - Rerunning the `upgrade` profile is safe: it refuses, because the database is no longer at `upgrade_from`.
+  - **In Helm, with no Job of this run's:** the workflow has already retried once. Wait, then rerun.
+  - **In the verify step:** Helm finished. Rerun the same profile when the API answers: Helm changes nothing, and the
+    checks run.
+  - **Helm reports another operation in progress:** stop and decide with the owner.
+- The build: rerun the failed job.
 
 ## 5. Rehearsal in dev first (prod's copy)
 
@@ -143,12 +220,25 @@ after hours, before the nightly backup at about 01:30.
 - Dev has no fence page since legacy dev's deletion. Its rehearsal fences with the chart's Route only, or with a
   fence page restored for the rehearsal.
 
+**Done, 15 and 16 Dec** (log and dump in the owner's private rehearsal folder):
+
+| Pass | Images | Result |
+|---|---|---|
+| 1 (15 Dec) | first build | `upgrade.php` succeeded in 14 s, but the Job reported a failure (item 6). Rolled back in 3 min 46 s |
+| 2 (16 Dec AM) | first build | Upgrade and review passed (`2feeae8`); the first try had stopped at the version check (item 7) |
+| 3 (16 Dec) | final, `21261aa` | Rolled back first (`.04` again). Two upgrade runs lost the cluster API before Helm changed anything; with `3fa0465` the upgrade passed |
+
+Pass 3's checks: schema OK, nothing pending, release 4.5.17 (Build: 20261207). Time-zone data 2026.6, Vancouver at
+−07:00, and Moodle's own time display matched BC's clock. Site admins: id 69 only.
+
+Dev stays on 4.5.17 in web maintenance for the owner's browser checks.
+
 ## 6. Timeline
 
 | Day | Work |
 |---|---|
-| Tue 15 Dec | This plan; tooling changes (§3) locally |
-| Wed 16 Dec | Push; build and scan the release images; dev rehearsal including the rollback. Legacy test and prod deletion (its own go) |
+| Tue 15 Dec | This plan; tooling changes (§3); build and scan; rehearsal pass 1 and its rollback. Done |
+| Wed 16 Dec | Rehearsal passes 2 and 3; `timezonedb` rebuild; workflow fixes. Legacy test and prod deleted (their own go). Done |
 | Thu 17 Dec | Test window (morning); prod window (evening, after hours) |
 | Fri 18 Dec | Buffer; S16 (delete prod's copy in dev) |
 | Mon 21 to Wed 23 Dec | psaelmsync release (upstream plus H1 port, version bump): dev, test, prod; H1 retired |
@@ -177,6 +267,9 @@ Both can be rehearsed in dev in early January, after S16 frees it.
 
 ## 8. Decisions for the owner
 
-1. Ship `mod_hvp` 1.28.5 with core (recommended), or core alone.
-2. Keep psaelmsync for its own release next week (recommended).
+Decided:
+1. `mod_hvp` 1.28.5 ships with core.
+2. psaelmsync gets its own release next week.
 3. Window times: test Thursday morning, prod Thursday evening.
+4. `timezonedb` ships in this window (16 Dec), not after it.
+5. `REVIEWER_ADMINS` is the owner's id 69 in all three environments (16 Dec).
