@@ -255,10 +255,12 @@ jobs:
           oc delete pod "$vc" -n "$NS" --ignore-not-found >/dev/null
           oc run "$vc" -n "$NS" --restart=Never --image="$image" --overrides="$overrides" >/dev/null
           phase=
-          for _ in $(seq 1 100); do
+          # Every 10 s, not 3: the firewall in front of the cluster refuses clients that open about 50 connections in
+          # 50 s, and this loop was most of the burst before the dev rehearsal's lost-API failures (2026-12-16).
+          for _ in $(seq 1 30); do
             phase=$(oc get pod "$vc" -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=
             case "$phase" in Succeeded|Failed) break ;; esac
-            sleep 3
+            sleep 10
           done
           out=$(oc logs "$vc" -n "$NS" 2>&1) || out=
           oc delete pod "$vc" -n "$NS" --wait=false >/dev/null 2>&1 || true
@@ -286,7 +288,26 @@ jobs:
           mapfile -t args < /tmp/helm-args
           # The upgrade profile's Job is a post-upgrade hook, so Helm waits for it too (its own deadline is 60 minutes).
           t=15m; [ "$IN_PROFILE" = upgrade ] && t=75m
-          helm upgrade --install "$RELEASE" chart/psa-moodle -n "$NS" "${args[@]}" --wait --timeout "$t"
+          # One retry, after 90 s, when Helm failed because the cluster API was unreachable (the firewall's connection
+          # limit; dev rehearsal 2026-12-16). Re-running Helm is safe, except while this run's upgrade Job may still be
+          # running in the cluster: a second Helm would delete it (before-hook-creation) mid-upgrade. So no retry once
+          # that Job exists, or when its absence can't be confirmed.
+          for attempt in 1 2; do
+            if helm upgrade --install "$RELEASE" chart/psa-moodle -n "$NS" "${args[@]}" --wait --timeout "$t" 2> /tmp/helm.err; then
+              cat /tmp/helm.err >&2; exit 0
+            fi
+            cat /tmp/helm.err >&2
+            [ "$attempt" = 1 ] || exit 1
+            grep -q -E 'connection refused|i/o timeout|TLS handshake timeout|couldn.t get current server API group list|error when reading response body' /tmp/helm.err \
+              || exit 1
+            sleep 90
+            run=$(oc get job "$RELEASE-upgrade" -n "$NS" --ignore-not-found -o jsonpath='{.metadata.annotations.psa-moodle/deploy-run}') \
+              || { echo "::error::the cluster API is still unreachable, so this run can't confirm no upgrade Job of its own exists: not retrying"; exit 1; }
+            if [ "$run" = "$GITHUB_RUN_ID" ]; then
+              echo "::error::this run's upgrade Job exists and may still be running: not retrying Helm (see the Upgrade Job log step)"; exit 1
+            fi
+            echo "::warning::the cluster API was unreachable during Helm; retrying once"
+          done
 
       - name: Upgrade Job log (upgrade profile)
         if: always() && inputs.profile == 'upgrade' && steps.helm.outcome != 'skipped'
@@ -299,6 +320,9 @@ jobs:
 
       - name: Verify the profile
         run: |
+          # The firewall in front of the cluster refuses clients that open about 50 connections in 50 s; Helm's --wait
+          # has just been polling, so start this step's 20 or so connections in a fresh window (dev rehearsal 2026-12-16).
+          sleep 50
           case "$IN_PROFILE" in
             fenced|bootstrap)
               # Helm's --wait returns once the Deployments are at 0, while their pods may still be in their termination
