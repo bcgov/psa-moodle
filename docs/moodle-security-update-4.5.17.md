@@ -140,6 +140,7 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
 | W4 | `review` profile, same digests (HTTPS out for SSO; outbound still off, so only the reviewer admins are admins). Then `maintenance.php --enableold` and delete `climaintenance.html` (in that order, so the site is never open) | Only admins get in |
 | W5 | Checks, below | All pass |
 | W6 | `commit` profile, same digests (outbound and cron on, nightly set scheduled), still in web maintenance. Test email to the owner (id 69); run the psaelmsync task once; the backup and restore check | Email arrives; the task's log is clean; the course restores |
+| W6a | **Prod only:** the `moodle-custom` Route's CA bundle, below | The site sends the Gold G2-signed root; trusted with certificate downloads off; the owner's 27.4 iPad loads it |
 | **GNG** | **Go/no-go: reopen?** | |
 | W7 | `maintenance.php --disable` | Both hostnames 200 for users; the next cron run is clean |
 
@@ -158,6 +159,31 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
 - Not a course with a Path Curator activity: the plugin has no backup code, so its courses can't be backed up (test
   course 90 and one prod course; a fix is planned).
 - Dev, 16 Dec: course 92's backup task ran in 74 s.
+
+**W6a, prod only: the `moodle-custom` Route's CA bundle** (owner, 16 Dec):
+- **Why:** learning.gww.gov.bc.ca's SwissSign certificate (issued 15 Dec) is served with the self-signed
+  "SwissSign RSA TLS Root CA 2022 - 1".
+  - Apple's trust store doesn't include that root yet, but it does include SwissSign Gold CA - G2, which signed another
+    copy of the 2022 root.
+  - Until now, Apple devices have downloaded that copy from the intermediate's AIA link.
+  - The 27.4 betas (iOS, iPadOS, macOS; 15 Dec) no longer download it, so they show "not private". The owner's iPad
+    shows this.
+- **The change:** send the Gold G2-signed copy (SHA-256 `288B4A9F…`) in place of the self-signed root.
+  - Only `spec.tls.caCertificate` changes; the certificate and key stay as they are.
+  - The router reloads with no downtime. Test uses the platform's certificate and isn't affected.
+- **Tested on 16 Dec**, in the owner's private folder with `route-ca.sh`:
+  - this Mac trusts the new chain with certificate downloads off, through Gold G2, but not the current one;
+  - OpenSSL accepts it when trusting only the 2022 root (as Chrome, Firefox, Windows and Android do) and when
+    trusting only Gold G2 (as Apple does);
+  - the script's apply, rollback and refusal paths were tested against a stand-in `oc`.
+- **Steps:**
+  - `route-ca.sh check`, then `route-ca.sh apply`. Apply refuses unless the live bundle is the saved current one, then
+    checks what the site serves.
+  - Then the owner loads the site on the 27.4 iPad.
+- **Rollback:** `route-ca.sh rollback` puts the saved bundle back. It's independent of Moodle's rollback: no deploy
+  touches this Route's TLS.
+- **Heads-up to the crypto team** (the owner's call): other sites they've given this chain to will break for Apple users
+  when 27.4 ships.
 
 **Rollback:** written now, rehearsed in dev.
 - **Before reopening:**
