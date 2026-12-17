@@ -1,7 +1,9 @@
 # Moodle security update: 4.5.11+ → 4.5.17 (950003 test and prod)
 
-**Status: rehearsed in dev, 15 and 16 December 2026; ready for test's and prod's windows.**
-- Images built from `21261aa` (php `c402ad45`, web `d3afdfbf`, cron `4cc83b8d`); tooling at `3fa0465`.
+**Status: done. Test on 17 December 2026 (10:00 to 10:40) and prod the same evening (16:08 to 16:31); both run
+4.5.17 with `mod_hvp` 1.28.5.** Results: §4, "Done, 17 Dec".
+- Images built from `21261aa` (php `c402ad45`, web `d3afdfbf`, cron `4cc83b8d`); tooling at `3fa0465`. Rehearsed in
+  dev on 15 and 16 December.
 - Each cluster step, push and workflow run needs the owner's go; each window has its own. Times are Pacific.
 
 ## 1. Why now
@@ -153,8 +155,10 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
 - Displayed times match the clock in BC (the `timezonedb` change, §2).
 
 **W6's backup and restore check** (cron is on, so it runs here, not in W5):
-- Backups and restores run as ad hoc tasks (`enableasyncbackup`), and cron is at 0 until `commit`. Started in W5, they
-  only queue.
+- **Prod** runs backups and restores as ad hoc tasks (`enableasyncbackup=1`), and cron is at 0 until `commit`. Started
+  in W5, they only queue. The page can be left while they run.
+- **Test** runs them in the page (`enableasyncbackup=0`). Keep the page open until it finishes: leaving it aborts the
+  backup (17 Dec).
 - Back up one course to `.mbz`, then restore it into a new, hidden course, and delete that course afterwards.
 - Not a course with a Path Curator activity: the plugin has no backup code, so its courses can't be backed up (test
   course 90 and one prod course; a fix is planned).
@@ -211,6 +215,7 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
   - CLI maintenance on to web maintenance: 8 minutes in all.
 - Then the W5 checks, `commit` (about 85 s), and the W6 checks.
 - Prod's window runs after hours, before the nightly backup at about 01:30.
+- **Actual, 17 Dec:** test 40 minutes (including a review rerun and a backup retried in the page), prod 23 minutes.
 
 **If the cluster refuses connections:**
 - **What it looks like:** a deploy run fails with `connection refused`, `i/o timeout` or `TLS handshake timeout` from
@@ -219,6 +224,8 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
   trip it.
   - On 16 Dec, five deploys in 17 minutes did.
   - A run makes about 20 connections in its version check and 22 in its verify step (measured).
+  - On 17 Dec, test's review run still lost the API in its verify step, despite the 2-minute gap. Helm had finished;
+    the rerun, about 2 minutes later, passed. Prod's three runs that evening passed first time.
 - **Don't rerun straight away.** From the Mac (read-only), first check:
   - Helm's history: was a revision recorded?
   - the upgrade Job: its `psa-moodle/deploy-run` annotation (the run ID) and status;
@@ -235,6 +242,39 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
     checks run.
   - **Helm reports another operation in progress:** stop and decide with the owner.
 - The build: rerun the failed job.
+
+**Done, 17 Dec** (logs, scripts and dumps in the owner's private window folders):
+
+| | Test | Prod |
+|---|---|---|
+| Recovery set | 09:57 (retaken after the owner's site banner went up) | 16:05 |
+| Outage | 10:00:04 to 10:40:13 (40 min) | 16:08:07 to 16:31:27 (23 min) |
+| W2 dump | 11 MB in 5 s | 90 MB in 16 s |
+| W3 upgrade run | 181 s (`upgrade.php` 11 s) | 182 s (`upgrade.php` 12 s) |
+| W4 review run | lost the API in its verify step (198 s); rerun 100 s | 118 s |
+| W1 to W4 | 13.5 min (with the rerun) | 8 min 19 s |
+| W6 commit run | 133 s | 181 s |
+| Backup and restore | course 74, in the page (11 MB; the first try was aborted by leaving the page), restored as course 98 | course 92 as an ad hoc task (71 s), restored as course 275 (10 s once cron took it) |
+| After reopening | 72 task runs in 3 min, none failed; no pod restarts | 88 task runs in 4 min, none failed; no pod restarts |
+
+- **Both:**
+  - schema OK, nothing pending, 4.5.17 (Build: 20261207);
+  - time-zone data 2026.6: Vancouver at −07:00, and Moodle's time matched BC's clock;
+  - site admins during the review: id 69 only;
+  - W5 passed: SSO, H5P (both kinds), a quiz, an assignment, times;
+  - psaelmsync's task: exit 0 and a clean log (prod's was a real sync);
+  - the restored course matched its source and was deleted.
+- **Test email:** test's was diverted to the owner as usual. Prod's reached id 69's own address, but the receiving
+  mailbox filed it as junk. Follow-up: prod's no-reply sender address.
+- **Prod's restore was the first ad hoc restore to complete there in the year its log covers.**
+  - On legacy, web restores on prod never finished; only CLI restores did (`admin/cli/restore_backup.php`).
+  - The cause: the web pods unpacked the `.mbz` on the shared volume, but legacy's cron pod looked for it in its own
+    `/tmp` (`backuptempdir`), so the restore task couldn't find it.
+  - psa-moodle's php and cron pods share moodledata, and set no `backuptempdir` of their own.
+- **W6a:** applied at 16:30:34. The site sends the Gold G2-signed root; this Mac trusts the chain with certificate
+  downloads off, and the owner's 27.4 iPad loads the site with no warning.
+- The dumps stay in the database pods (`/pgdata/window-4517`) until the owner's go to remove them. Their local copies
+  are verified.
 
 ## 5. Rehearsal in dev first (prod's copy)
 
@@ -265,8 +305,9 @@ Dev stays on 4.5.17 in web maintenance for the owner's browser checks.
 |---|---|
 | Tue 15 Dec | This plan; tooling changes (§3); build and scan; rehearsal pass 1 and its rollback. Done |
 | Wed 16 Dec | Rehearsal passes 2 and 3; `timezonedb` rebuild; workflow fixes. Legacy test and prod deleted (their own go). Done |
-| Thu 17 Dec | Test window (morning); prod window (evening, after hours) |
-| Fri 18 Dec | Buffer; S16 (delete prod's copy in dev) |
+| Thu 17 Dec | Test window, 10:00 to 10:40; prod window, 16:08 to 16:31. Done |
+| Fri 18 Dec | Buffer; S16 (delete prod's copy in dev); remove the window dumps from test's and prod's database pods |
+| Fri 18 or Mon 21 Dec | PHP 8.3.38 for test and prod together: an image update, no Moodle upgrade (owner picks the day) |
 | Mon 21 to Wed 23 Dec | psaelmsync release (upstream plus H1 port, version bump): dev, test, prod; H1 retired |
 
 ## 7. January: Moodle 5.3 needs PostgreSQL 17
@@ -299,3 +340,9 @@ Decided:
 3. Window times: test Thursday morning, prod Thursday evening.
 4. `timezonedb` ships in this window (16 Dec), not after it.
 5. `REVIEWER_ADMINS` is the owner's id 69 in all three environments (16 Dec).
+6. Prod's window kept the rehearsed build, PHP 8.3.37 (17 Dec). PHP 8.3.38, a security release that came out the
+   same morning, follows as its own update.
+   - None of its six critical advisories applies to psa-moodle: it runs PHP-FPM, not the Apache module; the JIT is
+     off; the images have only the C and C.utf8 locales; nothing connects to MySQL.
+   - Two denial-of-service advisories do apply: temporary files left by aborted uploads, and an OPcache race that can
+     crash workers.
