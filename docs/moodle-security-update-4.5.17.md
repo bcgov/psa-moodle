@@ -273,8 +273,8 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
   - psa-moodle's php and cron pods share moodledata, and set no `backuptempdir` of their own.
 - **W6a:** applied at 16:30:34. The site sends the Gold G2-signed root; this Mac trusts the chain with certificate
   downloads off, and the owner's 27.4 iPad loads the site with no warning.
-- The dumps stay in the database pods (`/pgdata/window-4517`) until the owner's go to remove them. Their local copies
-  are verified.
+- The dumps were removed from the database pods (`/pgdata/window-4517`) on 21 December at 13:40 PT, on the owner's
+  go, after each matched its local copy's SHA-256. The local copies are now the only ones.
 
 ## 5. Rehearsal in dev first (prod's copy)
 
@@ -306,7 +306,8 @@ Dev stays on 4.5.17 in web maintenance for the owner's browser checks.
 | Tue 15 Dec | This plan; tooling changes (§3); build and scan; rehearsal pass 1 and its rollback. Done |
 | Wed 16 Dec | Rehearsal passes 2 and 3; `timezonedb` rebuild; workflow fixes. Legacy test and prod deleted (their own go). Done |
 | Thu 17 Dec | Test window, 10:00 to 10:40; prod window, 16:08 to 16:31. Done |
-| Fri 18 Dec | Buffer; S16 (delete prod's copy in dev); remove the window dumps from test's and prod's database pods |
+| Fri 18 Dec | Buffer. Nothing ran: S16 and the dump removal moved to Monday |
+| Mon 21 Dec | The window dumps removed from test's and prod's database pods, 13:40 PT. Test's backup repository grown to 6 GiB after its weekly peak reached 80% (replatform runbook, 21 December). Done. S16 next |
 | Fri 18 or Mon 21 Dec | PHP 8.3.38 for test and prod together: an image update, no Moodle upgrade (owner picks the day) |
 | Mon 21 to Wed 23 Dec | psaelmsync release (upstream plus H1 port, version bump): dev, test, prod; H1 retired |
 
