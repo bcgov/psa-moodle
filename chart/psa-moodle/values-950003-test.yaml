@@ -75,11 +75,11 @@ postgres:
     replicas: 2
     storage: 2Gi
   pgbackrest:
-    repoStorage: 3Gi           # C8 moves it to netapp-file-backup with time-based retention (not yet in the chart)
+    repoStorage: 6Gi           # was 3Gi: peaked at 80% on 19 Dec 2026 (weekly peak, before Sunday's expiry)
     repoStorageClassName: netapp-file-backup
     retentionFull: 8               # days of point-in-time recovery (C8, J4)
     retentionFullType: time
-    fullSchedule: "0 1 * * 0"      # weekly full, daily differential, hourly incremental
+    fullSchedule: "0 1 * * 0"      # weekly full, daily differential, hourly incremental; UTC, so the full runs Saturday 18:00 PT
     differentialSchedule: "0 1 * * 1-6"
     incrementalSchedule: "15 * * * *"  # :15, so it never shares a minute with the 01:00 full/differential (pgBackRest lock, Pass B run 2) or the 02:30 moodledata pause
 
