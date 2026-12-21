@@ -53,16 +53,18 @@ RUN find ${MOODLE_SRC} -name '.git' -type d -prune -exec rm -rf {} + \
  && find ${MOODLE_SRC} -name '.DS_Store' -delete
 
 # =============================================================================
-# Stage 2 — runtime: php-fpm 8.3.37 with Moodle's required extensions, no Moodle code.
+# Stage 2 — runtime: php-fpm 8.3.38 with Moodle's required extensions, no Moodle code.
 # Build it alone with `--target runtime`: the replatform's exact-code images (ops/replatform/Containerfile.php-exact)
 # start from it and add the code copied from legacy (runbook C10), so both kinds of image share one runtime.
 # =============================================================================
-# 8.3.37 is a security release (https://www.php.net/releases/8_3_37.php); 8.3.36 has a critical CVE fixed there.
+# 8.3.38 is a security release (https://www.php.net/releases/8_3_38.php, 2026-12-17). None of its critical fixes
+# applies here (FPM, JIT off, pgsql, C locales only); two denial-of-service fixes do (aborted-upload temp files, an
+# OPcache race). 8.3.37 fixed a critical CVE in 8.3.36.
 # (8.3.36, 2026-10-21, fixed CVE-2026-109618 and CVE-2026-109619.)
 # Keep in sync with Containerfile.cron; Moodle 4.5 supports PHP through 8.3.
 # Base images are pinned by digest; Dependabot (.github/dependabot.yml) proposes new versions and new digests
 # (upstream rebuilds with OS security fixes) as one grouped PR.
-FROM docker.io/library/php:8.3.37-fpm-bookworm@sha256:ad13a726ec26a35fef5a1a0e0002ebf37dae4f2a9c51f9744ebc046581e1f7c3 AS runtime
+FROM docker.io/library/php:8.3.38-fpm-bookworm@sha256:9fb1ae5da3e6593cf37d1194317f3334325f5fbd8f75f7c6d9dba6467e1ceba5 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 

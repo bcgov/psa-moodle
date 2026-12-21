@@ -307,15 +307,15 @@ Dev stays on 4.5.17 in web maintenance for the owner's browser checks.
 | Wed 16 Dec | Rehearsal passes 2 and 3; `timezonedb` rebuild; workflow fixes. Legacy test and prod deleted (their own go). Done |
 | Thu 17 Dec | Test window, 10:00 to 10:40; prod window, 16:08 to 16:31. Done |
 | Fri 18 Dec | Buffer. Nothing ran: S16 and the dump removal moved to Monday |
-| Mon 21 Dec | The window dumps removed from test's and prod's database pods, 13:40 PT. Test's backup repository grown to 6 GiB after its weekly peak reached 80% (replatform runbook, 21 December). Done. S16 next |
-| Fri 18 or Mon 21 Dec | PHP 8.3.38 for test and prod together: an image update, no Moodle upgrade (owner picks the day) |
+| Mon 21 Dec | The window dumps removed from test's and prod's database pods, 13:40 PT. Test's backup repository grown to 6 GiB after its weekly peak reached 80% (replatform runbook, 21 December). Done. PHP 8.3.38: pins bumped, then `build-exact` and the dev check on prod's copy. S16 waits for that check (owner, 21 Dec) |
+| Tue 22 Dec | PHP 8.3.38 for test, then prod (owner's target, 21 Dec): an image update, no Moodle upgrade. Then S16 |
 | Mon 21 to Wed 23 Dec | psaelmsync release (upstream plus H1 port, version bump): dev, test, prod; H1 retired |
 
 ## 7. January: Moodle 5.3 needs PostgreSQL 17
 
 From moodledev.io's release pages:
 - **Moodle 5.3** (released 5 Oct 2026) needs:
-  - **PHP 8.3 or later**: psa-moodle runs 8.3.37.
+  - **PHP 8.3 or later**: psa-moodle runs 8.3.37, and 8.3.38 from its rollout.
   - **PostgreSQL 17 or later**: psa-moodle runs **15.15**. The minimum rose by one major version per release: 5.0
     needs 14, 5.1 needs 15, 5.2 needs 16.
   - An upgrade from 4.4 or later.
@@ -347,3 +347,5 @@ Decided:
      off; the images have only the C and C.utf8 locales; nothing connects to MySQL.
    - Two denial-of-service advisories do apply: temporary files left by aborted uploads, and an OPcache race that can
      crash workers.
+   - Pinned on 21 December to the tags' digests of that day. Docker Hub rebuilt both tags on 19 December, so the
+     digests noted on 17 December were already stale.

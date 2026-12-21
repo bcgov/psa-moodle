@@ -5,8 +5,8 @@
 > psa-moodle from 16:29 PT on 2026-12-09; learners saw the maintenance page for 1 h 29 min
 > ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)). The return to legacy (§14) is no longer available. Legacy
 > prod stays frozen and running until its decommission (§12). Next, each with its own approval: the psaelmsync release
-> that retires H1 (S7), legacy's decommission (§12), and the deferred backup-pause and Valkey drills on prod's copy in
-> dev, then its deletion (S16).
+> that retires H1 (S7), legacy's decommission (§12), and the deletion of prod's copy in dev (S16) after the PHP 8.3.38
+> dev check on it. The deferred backup-pause and Valkey drills move to January's rehearsal (§16, 2026-12-21).
 > **Test's window ran and committed on 2026-12-03** ([test-window-2026-12-03.md](test-window-2026-12-03.md)); its
 > bail-out window closed after Tuesday 8 December, and test's sign-off and legacy test's decommission (§12) are next.
 > Pass C for prod was done on 2026-12-07 (§0.14), and prod's window ran without the formal load test (2026-12-06) and
@@ -3940,6 +3940,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-09 | Prod's window: CP1, CP2 and CP3 go; **commit** at 16:29 PT; both Routes opened; the commit point's recovery set (`20261209-230651F` with `rp-set-20261209T230752Z-1`) verified off-site | Owner |
 | 2026-12-14 | **H1:** ship the psaelmsync Postgres fix inside prod's bail-out window as a recorded hotfix (S7), not by closing the window early; link the 3,029 unlinked accounts with `link-oauth2-logins.php` | Owner |
 | 2026-12-15 | **Prod's bail-out window closed at 10:13 PT**, a day early (planned: after 16 December), after that day's clean §13.5 checks; the return to legacy (§14) ends; legacy prod stays frozen until §12 | Owner |
+| 2026-12-21 | Prod's copy in dev stays until the PHP 8.3.38 dev check on it, then S16 deletes it. The deferred backup-pause and Valkey drills move to January's PostgreSQL 17 and Moodle 5.3 rehearsal, on a fresh copy | Owner |
 | 2026-12-21 | Test's pgBackRest repository grows from 3 to 6 GiB (`326529e`) after its weekly peak reached 80%. The resize was proven in dev first (8 to 9 GiB), and test's deploy ran without maintenance mode because only the volume's size changed | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).

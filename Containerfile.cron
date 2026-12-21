@@ -9,9 +9,11 @@ ARG PHP_IMAGE=localhost/psa-moodle-php:dev
 FROM ${PHP_IMAGE} AS src
 
 # =============================================================================
-# 8.3.37 is a security release (https://www.php.net/releases/8_3_37.php); 8.3.36 has a critical CVE fixed there.
+# 8.3.38 is a security release (https://www.php.net/releases/8_3_38.php, 2026-12-17). None of its critical fixes
+# applies here (FPM, JIT off, pgsql, C locales only); two denial-of-service fixes do (aborted-upload temp files, an
+# OPcache race). 8.3.37 fixed a critical CVE in 8.3.36.
 # Keep in sync with Containerfile.php; Moodle 4.5 supports PHP through 8.3.
-FROM docker.io/library/php:8.3.37-cli-bookworm@sha256:ab657f49471efd8ec265ce14ee20a855e19aee3f3ed3c55910528dab9fa3ffd8
+FROM docker.io/library/php:8.3.38-cli-bookworm@sha256:ce9d5d5e168cd2cc8348ae9d784e075bfe2a106f1755f0bb91064a22dd98db0a
 
 ENV DEBIAN_FRONTEND=noninteractive
 
