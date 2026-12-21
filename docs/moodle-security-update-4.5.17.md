@@ -276,6 +276,38 @@ Pushed in `e34708d` (15 Dec), then fixed during the rehearsal (items 6 to 9):
 - The dumps were removed from the database pods (`/pgdata/window-4517`) on 21 December at 13:40 PT, on the owner's
   go, after each matched its local copy's SHA-256. The local copies are now the only ones.
 
+**PHP 8.3.38, done 21 Dec.** An image update with no Moodle upgrade. It went out the day it was built, without
+maintenance mode (owner).
+- **Build:** pins `ea9c4a9` (fpm `9fb1ae5d…`, cli `ce9d5d5e…`, the tags' digests of 21 December). `build-exact`
+  `release-4.5.17` run 50900469556, 14:13 to 14:26 PT. The new php and cron images have no fixable critical or high
+  vulnerabilities.
+- **Only php and cron changed:**
+
+  | Image | New | Before (the rollback) |
+  |---|---|---|
+  | php | `da7d755e…` | `c402ad45…` |
+  | cron | `5812718a…` | `4cc83b8d…` |
+
+  Web (`d3afdfbf…`) and ops (`cd765134…`) stayed as they were. The same build's new web and ops images show fixable
+  highs (13 and 53), which Dependabot's PR #16 (Alpine 3.25, nginx rebuilt) addresses as a separate update.
+- **Rollback:** a `commit` run with the old php and cron digests, about 3 minutes. Nothing in the database changes.
+
+| | Dev (prod's copy) | Test | Prod |
+|---|---|---|---|
+| `deploy-950003` run | 50903517031 (`review`, `dev-pass-c`) | 50907617201 (`commit`) | 50913169335 (`commit`) |
+| Time (PT) | 14:30 | 14:51 to 14:54 | 15:20 to 15:24 |
+| Rollout | 1 php pod; cron off in dev | php 2 of 2 ready throughout; cron out about 45 s | php 3 of 3 ready throughout; cron out about 45 s; 261 web requests in 8 min, no 5xx; 7 learners active |
+| Login page median, before → after | 45 → 42 ms (first load after the restart 392 ms) | 53 → 44 ms | 37 → 46 ms |
+| Moodle `checks.php` | as before (cron off in dev) | all OK, as before | all OK, as before |
+| Cron after the restart | a scheduled task by hand completed | 4 of 4 ticks rc 0; 69 task runs, none failed | 4 of 4 ticks rc 0; 69 task runs, none failed |
+
+- **In every pod checked**, the PHP version was the only change (dev's cron image in a temporary debug pod):
+  - 45 extensions;
+  - the same settings (OPcache on, JIT buffer 0);
+  - time-zone data 2026.6, with Vancouver at −07:00 in December.
+- **No errors or warnings** in the php logs after the rollout.
+- Untouched pods (web, Valkey, Postgres, the repository host) kept their pods, with 0 restarts.
+
 ## 5. Rehearsal in dev first (prod's copy)
 
 - Dev's psa-moodle holds prod's data at prod's version (`2024100711.04`) on prod's pre-H1 images. That is as close
@@ -307,15 +339,15 @@ Dev stays on 4.5.17 in web maintenance for the owner's browser checks.
 | Wed 16 Dec | Rehearsal passes 2 and 3; `timezonedb` rebuild; workflow fixes. Legacy test and prod deleted (their own go). Done |
 | Thu 17 Dec | Test window, 10:00 to 10:40; prod window, 16:08 to 16:31. Done |
 | Fri 18 Dec | Buffer. Nothing ran: S16 and the dump removal moved to Monday |
-| Mon 21 Dec | The window dumps removed from test's and prod's database pods, 13:40 PT. Test's backup repository grown to 6 GiB after its weekly peak reached 80% (replatform runbook, 21 December). Done. PHP 8.3.38: pins bumped, then `build-exact` and the dev check on prod's copy. S16 waits for that check (owner, 21 Dec) |
-| Tue 22 Dec | PHP 8.3.38 for test, then prod (owner's target, 21 Dec): an image update, no Moodle upgrade. Then S16 |
-| Mon 21 to Wed 23 Dec | psaelmsync release (upstream plus H1 port, version bump): dev, test, prod; H1 retired |
+| Mon 21 Dec | The window dumps removed from test's and prod's database pods, 13:40 PT. Test's backup repository grown to 6 GiB after its weekly peak reached 80% (replatform runbook, 21 December). PHP 8.3.38 built, checked in dev on prod's copy, then live in test (14:54) and prod (15:24), a day ahead of plan (§4). Done |
+| Tue 22 Dec | psaelmsync release (upstream plus H1 port, version bump): pushed on the owner's go, built, then rehearsed in dev on prod's copy (upgrade, a sync against the ELM mock, rollback, upgrade again) |
+| Wed 23 Dec | psaelmsync to test (about 09:00) and prod (about 13:00), each a window with maintenance mode; H1 retired. Then S16 (delete prod's copy in dev), once the rehearsal no longer needs the copy (proposed 21 Dec). The owner is away from 24 December to about 4 January, checking in now and then |
 
 ## 7. January: Moodle 5.3 needs PostgreSQL 17
 
 From moodledev.io's release pages:
 - **Moodle 5.3** (released 5 Oct 2026) needs:
-  - **PHP 8.3 or later**: psa-moodle runs 8.3.37, and 8.3.38 from its rollout.
+  - **PHP 8.3 or later**: psa-moodle runs 8.3.38 (from 21 December).
   - **PostgreSQL 17 or later**: psa-moodle runs **15.15**. The minimum rose by one major version per release: 5.0
     needs 14, 5.1 needs 15, 5.2 needs 16.
   - An upgrade from 4.4 or later.
@@ -349,3 +381,5 @@ Decided:
      crash workers.
    - Pinned on 21 December to the tags' digests of that day. Docker Hub rebuilt both tags on 19 December, so the
      digests noted on 17 December were already stale.
+   - Rolled out on 21 December, a day early, to test and prod without maintenance mode (owner): a rolling restart of
+     the php pods with no database change, after the dev check passed (§4).
