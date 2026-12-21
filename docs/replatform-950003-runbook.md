@@ -1198,7 +1198,8 @@ volume would have filled around 18 or 19 December. Time-based retention of 8 day
   - the first hourly incremental stored 512 KiB, where it was about 3.7 MiB;
   - the 20:30 PT integrity check passed, `pgbackrest verify` included.
 - **Expected growth is now about 150 MiB a day,** about 75% of the volume at its peak. A day's measurements decide
-  whether test's repository still needs to grow.
+  whether test's repository still needs to grow. (It did: the peak reached 80% on 19 December, and the repository
+  went to 6 GiB on 21 December; see that entry below.)
 - **`backup-integrity.sh` checks the repository's space:** it fails above 80% used (`MAX_REPO_USED_PERCENT`), and
   doesn't depend on metrics. The chart's `PostgresStorageFilling` alert matches the repository's PVC too. Whether the
   platform reports that volume's usage wasn't checked: we have no access to the metrics API.
@@ -1421,6 +1422,43 @@ reopened and copied, then waited 30 minutes for the database gate and stopped: "
   - find where the "Page unavailable" maintenance wording shown to non-reviewers comes from;
   - test is on Moodle `2024100711.03` and prod on `2024100711.04`, as in legacy. `.mbz` courses still move test →
     prod; bringing test to prod's build is a separate change for test.
+
+**Test's backup repository hit 80% at its weekly peak (2026-12-19); grown to 6 GiB on 2026-12-21.**
+- **What alerted:**
+  - the chart's `PostgresStorageFilling` alert (above 80% for 10 minutes) fired on test's `psa-moodle-pg-repo1` from
+    Saturday 19 December. So the platform does report this volume's usage, which the 6 December entry couldn't check;
+  - dev's 20:30 PT integrity check that evening failed at 81%, and the platform's `KubeJobFailed` followed it;
+  - test's check read exactly 80% and passed, because it fails only above 80%.
+- **Cause: the weekly peak of time-based retention.**
+  - With 8 days of recovery and a weekly full, the repository holds three full backup sets and about 15 days of WAL
+    just before Sunday's expiry.
+  - The schedules are in UTC, so the weekly full runs Saturday at 18:00 PT, and the expiry follows Sunday's 18:00 PT
+    differential (test's expire log: 18:15 PT).
+  - Test's 20:30 PT integrity readings: 73% on Friday 18, 80% on Saturday 19, then 52% on Sunday 20, after the expiry.
+  - Test's WAL is about 90 MiB a day: one segment a minute (`archive_timeout`). Its fulls are about 31 MiB, its
+    differentials 3 to 7.5 MiB, and a day's incrementals 17 to 23 MiB.
+- **What didn't cause it:**
+  - the 4.5.17 upgrade: 17 December's incrementals came to 22.6 MiB;
+  - the window dumps, which sit on the database volume, not the repository.
+- **Dev peaked higher than test.** Something rewrote dev's 1.7 GB copy of prod on 15 December, so each daily
+  differential until the next full copied about 284 MiB.
+- **Prod is fine:** its 8 GiB repository peaked at 42%.
+- **Fix (`326529e`): test's repository from 3 to 6 GiB, proven first in dev (8 to 9 GiB).** Both runs used the same
+  images as before, so only the repository's size changed.
+  - **Dev, 12:45 PT:** `deploy-950003` run 50883649096 (`review`, `dev-pass-c`; Helm revision 19). The operator grew
+    the volume about 3 minutes after Helm finished. No pod restarted.
+  - **Test, 13:29 to 13:31 PT:** `commit` run 50892045372 (Helm revision 15), without maintenance mode. That was the
+    owner's decision, because only the size changed and dev showed no restarts.
+    - The newest backup before the run was the 13:15 PT incremental.
+    - The volume grew during the run.
+    - Every pod stayed the same, with 0 restarts. WAL archiving continued, and pgBackRest's status stayed ok.
+    - Afterwards: 28% used.
+  - Kubernetes logs a `Warning ExternalExpanding` event while the storage driver grows a volume. It's expected.
+  - **Check the volume, not the run:** in dev, the run reported success before the volume grew.
+  - Volumes can't shrink, so the rollback is to leave the repository at 6 GiB.
+- **Next peak:** at last week's sizes, about 40% of the new volume.
+- **Alert cleared:** the failed dev Job was deleted after its log was saved (owner-approved, 21 December), which
+  clears the platform's alert.
 
 ## 1. Summary
 
@@ -3902,6 +3940,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-09 | Prod's window: CP1, CP2 and CP3 go; **commit** at 16:29 PT; both Routes opened; the commit point's recovery set (`20261209-230651F` with `rp-set-20261209T230752Z-1`) verified off-site | Owner |
 | 2026-12-14 | **H1:** ship the psaelmsync Postgres fix inside prod's bail-out window as a recorded hotfix (S7), not by closing the window early; link the 3,029 unlinked accounts with `link-oauth2-logins.php` | Owner |
 | 2026-12-15 | **Prod's bail-out window closed at 10:13 PT**, a day early (planned: after 16 December), after that day's clean §13.5 checks; the return to legacy (§14) ends; legacy prod stays frozen until §12 | Owner |
+| 2026-12-21 | Test's pgBackRest repository grows from 3 to 6 GiB (`326529e`) after its weekly peak reached 80%. The resize was proven in dev first (8 to 9 GiB), and test's deploy ran without maintenance mode because only the volume's size changed | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
