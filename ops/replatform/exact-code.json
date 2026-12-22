@@ -206,6 +206,48 @@
         }
       ],
       "hotfix_tree_sha256": "5126640fbd3652f1133353f5faab0a61dbfc2bff54db99c622158e6e8168a27f"
+    },
+    "release-4.5.17-h1": {
+      "kind": "release",
+      "version": "2024100717.00",
+      "release": "4.5.17 (Build: 20261207)",
+      "about": "release-4.5.17 with H1 as a psaelmsync commit instead of a build-time patch: psaelmsync 071eb19 (the production branch: 1.7.4, commit ce1e3b3, plus H1, same version 2026052201). The tree is byte for byte the release-4.5.17 tree with H1 (hotfix_tree_sha256 5126640f), proven 22 Dec 2026, so building or deploying it changes no code, version or schema. One build for test and prod.",
+      "core_commit": "9bf85a81cca25af2547355ad8950c40118567833",
+      "addons": [
+        {
+          "path": "blocks/course_search",
+          "repo": "https://github.com/PSA-Corporate-Learning-Branch/moodle-course-search",
+          "commit": "bdda41e6e02c7fc18960bacd01c8e98762c61045"
+        },
+        {
+          "path": "theme/bcgovpsa",
+          "repo": "https://github.com/PSA-Corporate-Learning-Branch/bcgovpsa-moodle",
+          "commit": "62721920d6f5ec33c5edd6ab4db5d25d50ccafa3"
+        },
+        {
+          "path": "local/psaelmsync",
+          "repo": "https://github.com/PSA-Corporate-Learning-Branch/psaelmsync",
+          "commit": "071eb19da2da1dfdcf09adbddd02d25f41531eb1"
+        },
+        {
+          "path": "report/allbackups",
+          "repo": "https://github.com/catalyst/moodle-report_allbackups",
+          "commit": "a816aa7b3e6469f58454f2eaac5d94eb7d417517"
+        },
+        {
+          "path": "mod/hvp",
+          "repo": "https://github.com/h5p/moodle-mod_hvp",
+          "commit": "a21ab39d43579a52bfaa471de3005cd970032563"
+        },
+        {
+          "path": "mod/pathcurator",
+          "repo": "https://github.com/itr8tech/pathcurator-moodle",
+          "commit": "537c95222641583c263d093cb301fea1815b5a91"
+        }
+      ],
+      "strip_gitignore": false,
+      "overlay": "ops/replatform/exact-overlay/release-4.5.17",
+      "tree_sha256": "5126640fbd3652f1133353f5faab0a61dbfc2bff54db99c622158e6e8168a27f"
     }
   }
 }

@@ -2,7 +2,7 @@
 #
 # Builds php, web and cron from core and add-ons at the commits in ops/replatform/exact-code.json, and refuses unless
 # the code tree's hash equals the recorded one: for a legacy environment, the hash of the code copied from its legacy
-# pods; for a release target (release-4.5.17, docs/moodle-security-update-4.5.17.md), the hash recorded from its first
+# pods; for a release target (release-4.5.17 or -h1, docs/moodle-security-update-4.5.17.md), the hash recorded from its first
 # reviewed build. A release target's images go to test and prod alike. Run by hand only: nothing here deploys, and
 # nothing runs upgrade.php (deploy-950003's upgrade profile does, in a window). Images are pushed only when registry credentials are configured; the summary
 # lists their digests for values-950003-<env>.yaml.
@@ -20,7 +20,7 @@ on:
         description: Target whose exact code to build (a legacy environment, or a release for test and prod)
         required: true
         type: choice
-        options: [dev, test, prod, release-4.5.17]
+        options: [dev, test, prod, release-4.5.17, release-4.5.17-h1]
 
 permissions:
   contents: read

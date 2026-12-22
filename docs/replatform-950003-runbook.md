@@ -4,9 +4,11 @@
 > 10:13 PT**, a day early, after that day's clean §13.5 checks (owner's decision; §11.3). Both of prod's hostnames serve
 > psa-moodle from 16:29 PT on 2026-12-09; learners saw the maintenance page for 1 h 29 min
 > ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)). The return to legacy (§14) is no longer available. Legacy
-> prod stays frozen and running until its decommission (§12). Next, each with its own approval: the psaelmsync release
-> that retires H1 (S7), legacy's decommission (§12), and the deletion of prod's copy in dev (S16) after the PHP 8.3.38
-> dev check on it. The deferred backup-pause and Valkey drills move to January's rehearsal (§16, 2026-12-21).
+> prod stays frozen and running until its decommission (§12). H1 became a psaelmsync commit on prod's own 1.7.4 on
+> 2026-12-22, with no upgrade (`release-4.5.17-h1`, the same tree as test and prod run; moodle-security-update-4.5.17.md
+> §2); upstream psaelmsync's later changes wait for January. Next, each with its own approval: legacy's decommission
+> (§12), and the deletion of prod's copy in dev (S16) after the PHP 8.3.38 dev check on it. The deferred backup-pause
+> and Valkey drills move to January's rehearsal (§16, 2026-12-21).
 > **Test's window ran and committed on 2026-12-03** ([test-window-2026-12-03.md](test-window-2026-12-03.md)); its
 > bail-out window closed after Tuesday 8 December, and test's sign-off and legacy test's decommission (§12) are next.
 > Pass C for prod was done on 2026-12-07 (§0.14), and prod's window ran without the formal load test (2026-12-06) and
@@ -3942,6 +3944,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-15 | **Prod's bail-out window closed at 10:13 PT**, a day early (planned: after 16 December), after that day's clean §13.5 checks; the return to legacy (§14) ends; legacy prod stays frozen until §12 | Owner |
 | 2026-12-21 | Prod's copy in dev stays until the PHP 8.3.38 dev check on it, then S16 deletes it. The deferred backup-pause and Valkey drills move to January's PostgreSQL 17 and Moodle 5.3 rehearsal, on a fresh copy | Owner |
 | 2026-12-21 | Test's pgBackRest repository grows from 3 to 6 GiB (`326529e`) after its weekly peak reached 80%. The resize was proven in dev first (8 to 9 GiB), and test's deploy ran without maintenance mode because only the volume's size changed | Owner |
+| 2026-12-22 | H1 becomes psaelmsync commit `071eb19` on prod's own 1.7.4 (upstream's `production` branch), with no version change; target `release-4.5.17-h1`, the same tree (`5126640f…`) as test and prod run, so nothing is built or deployed for it. The planned release of upstream `main` with H1 ported is dropped: its `d089da0` (6 Aug) holds the sync's high-water mark at a failed record, which would re-send emails every run; the mark must always advance. Upstream's later changes are dealt with properly in the new year (moodle-security-update-4.5.17.md §2, §7) | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.

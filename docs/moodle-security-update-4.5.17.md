@@ -63,12 +63,26 @@ merges and fixes to the view and change-grade permission checks.
 - **The database upgrade is light.**
   - Core has one step after prod's version (`2024100711.05`: H5P content dependencies rebuilt lazily).
   - `enrol_database` and `mod_hvp` have their own small steps; hvp's adds an index.
-- **psaelmsync is a separate release (next week).**
-  - Upstream is 24 commits and about 1,250 lines past prod's pin, including its own August security fixes (stored
-    XSS in the dashboard, signed manual-intake payloads, stray webroot files).
-  - H1 doesn't apply cleanly on top of upstream (`lib.php` and `manual-intake.php`), so it needs a port.
-  - The release will be tested in dev against the ELM mock, and it retires H1.
-  - Keeping it out of this window leaves the urgent core update small.
+- **psaelmsync stays out of this window.** Keeping it out leaves the urgent core update small.
+  - Upstream `main` is 24 commits and about 1,250 lines past prod's pin (10 July to 17 August). They include its own
+    August security fixes (stored XSS in the dashboard, signed manual-intake payloads, stray webroot files).
+  - **22 Dec: H1 became a commit on prod's own psaelmsync, with no upgrade.** The commit is `071eb19` on upstream's
+    `production` branch: 1.7.4 (`ce1e3b32`) plus H1, version unchanged at `2026052201`.
+    - Target `release-4.5.17-h1` builds it.
+    - Its tree is `5126640f…`, release-4.5.17's tree with H1. So test and prod already run exactly this code, and
+      no build, deploy or window is needed for it.
+    - Proven on 22 Dec in two ways: the strict build script (`build-exact-tree.sh`), and a check that all 34 plugin
+      files match prod's php pod.
+  - **The planned 22 and 23 Dec release of upstream `main` with H1 ported was dropped.**
+    - The review found that upstream commit `d089da0` ("Fix silent failures in the sync pipeline", 6 Aug) changes
+      the sync's high-water mark. The mark now stops below the lowest record that failed, and every run processes
+      everything after that record again.
+    - Processing isn't idempotent. Nothing checks for records already done: the hash is stored but not queried
+      (since 1.5). So welcome emails and failure emails would repeat every 10 minutes.
+    - Prod had sync errors on 19 of the 30 days to 21 Dec.
+    - The design is that the mark always advances, and a failed record is logged and emailed once (the owner, 22
+      Dec). That is what test and prod run.
+  - **All of upstream's later changes are dealt with properly in the new year (the owner, 22 Dec)** (§7).
 
 ## 3. Tooling changes (in this repository; local tests and lint first, pushed on the owner's go)
 
@@ -340,8 +354,8 @@ Dev stays on 4.5.17 in web maintenance for the owner's browser checks.
 | Thu 17 Dec | Test window, 10:00 to 10:40; prod window, 16:08 to 16:31. Done |
 | Fri 18 Dec | Buffer. Nothing ran: S16 and the dump removal moved to Monday |
 | Mon 21 Dec | The window dumps removed from test's and prod's database pods, 13:40 PT. Test's backup repository grown to 6 GiB after its weekly peak reached 80% (replatform runbook, 21 December). PHP 8.3.38 built, checked in dev on prod's copy, then live in test (14:54) and prod (15:24), a day ahead of plan (§4). Done |
-| Tue 22 Dec | psaelmsync release (upstream plus H1 port, version bump): pushed on the owner's go, built, then rehearsed in dev on prod's copy (upgrade, a sync against the ELM mock, rollback, upgrade again) |
-| Wed 23 Dec | psaelmsync to test (about 09:00) and prod (about 13:00), each a window with maintenance mode; H1 retired. Then S16 (delete prod's copy in dev), once the rehearsal no longer needs the copy (proposed 21 Dec). The owner is away from 24 December to about 4 January, checking in now and then |
+| Tue 22 Dec | psaelmsync: the planned release of upstream `main` was dropped after its review (§2). Instead, H1 became commit `071eb19` on 1.7.4 (upstream's `production` branch), with target `release-4.5.17-h1`, proven to be the code test and prod already run. No window. Done |
+| Wed 23 Dec | S16 (delete prod's copy in dev) on its own go; its recorded condition, the PHP 8.3.38 dev check, is met. The owner is away from 24 December to about 4 January, checking in now and then |
 
 ## 7. January: Moodle 5.3 needs PostgreSQL 17
 
@@ -365,11 +379,29 @@ So January is two upgrades, in order:
 
 Both can be rehearsed in dev in early January, after S16 frees it.
 
+**psaelmsync's later changes, also January (the owner, 22 Dec: "we'll deal with all those other changes properly in
+the new year").** Upstream `main`'s 24 commits since prod's pin, reviewed on 21 and 22 December:
+- **Before anything ships, `d089da0`'s high-water mark goes back to always advancing** (§2). Retrying failed records,
+  if wanted, needs its own design that doesn't re-send emails.
+- **The OData paging (`@odata.nextLink`, a 50-page bound) is untested.** Dev's ELM mock doesn't page, so it needs
+  CData's test endpoint or a mock that pages. A malformed link would stop every run.
+- **A new capability, `local/psaelmsync:managedata`** (site admins only), guards manual intake, manual completion,
+  the manual sync trigger and the API test page. Before, they needed `viewlogs`. Prod's one system-level manager
+  would lose them.
+- **`COURSE_COMPLETE_DATE` becomes the learner's real completion date**, from `course_completions.timecompleted`,
+  instead of the day the code ran.
+- One upgrade step, a nullable `notes` column. Moodle refuses plugin downgrades, so the rollback is a database
+  restore.
+- The H1 port onto upstream's 1.7.7, as 1.7.8, is kept on the owner's machine: local psaelmsync branch
+  `h1-postgres-port` (`968df11`). The matching psa-moodle commit, with the target and the upgrade profile's
+  same-core-version check, is on local branch `parked/psaelmsync-1.7.8` (`1c3fcd4`). Nothing of either was pushed.
+
 ## 8. Decisions for the owner
 
 Decided:
 1. `mod_hvp` 1.28.5 ships with core.
-2. psaelmsync gets its own release next week.
+2. psaelmsync gets its own release next week. Changed on 22 Dec (owner): H1 became a commit on prod's own 1.7.4
+   (`071eb19`), with no upgrade; upstream's later changes wait for the new year (§2, §7).
 3. Window times: test Thursday morning, prod Thursday evening.
 4. `timezonedb` ships in this window (16 Dec), not after it.
 5. `REVIEWER_ADMINS` is the owner's id 69 in all three environments (16 Dec).
