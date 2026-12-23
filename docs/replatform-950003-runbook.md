@@ -12,8 +12,8 @@
 >   own 1.7.4 (2026-12-22), and the next build's target is `release-4.5.17-h1`.
 > - **Dev is empty.** Prod's copy was deleted on 2026-12-23 (S16). Only the ELM mock, the fence page and the deploy
 >   account remain.
+> - **Prod's temporary quota is returned** (D1, 2026-12-23): 4 cores, 32 GiB and 96 GiB again (§12 step 7).
 > - **Open, each with its own approval:**
->   - return prod's temporary quota (D1; [how](quota-request-950003-prod-temporary.md#returning-the-temporary-quota));
 >   - release ad4087 and retire a58ce1;
 >   - the NetworkPolicy review;
 >   - adopt the public Routes into the chart;
@@ -3483,8 +3483,7 @@ from the plan below:
 - **D1 temporary quota: approved and applied 2026-11-30.** Prod has 7 cores and 144 GiB of storage until decommission
   ([request](quota-request-950003-prod-temporary.md)), with three Postgres instances and no restore drill in prod (G3).
   Memory stays at 32 GiB of requests.
-  - **To return now that legacy is gone** (§12 step 7): not yet done on 2026-12-23. Prod needs about 2.8 of 4 cores at
-    its busiest. [How to return it](quota-request-950003-prod-temporary.md#returning-the-temporary-quota).
+  - **Returned on 2026-12-23** (§12 step 7): prod is back to 4 cores and 96 GiB.
   - **Platform Services' condition:** legacy and the new stack together must actually use no more than 32 GiB of
     memory during the overlap.
   - With legacy cron at 0, legacy prod uses about 17 GiB, so the new stack has about 13 GiB. That's a pass figure in
@@ -3558,9 +3557,11 @@ from the plan below:
      through `allow-all-internal`, so label it or add a rule before that policy goes
      (moodle-security-update-4.5.17.md §3).
 7. Return the temporary quota. Archive the moodle-nginx workflows and mark the repository read-only.
-   - *Quota open.* Prod still has 7 cores and 144 GiB, and uses about 2.3 cores and 39 GiB.
-     [How to return it](quota-request-950003-prod-temporary.md#returning-the-temporary-quota). Decreases are approved
-     automatically.
+   - *Quota returned 2026-12-23.* The decrease was submitted in the Product Registry at about 16:05 PT,
+     auto-approved, and applied by 16:07 PT. Prod is back to 4 cores, 32 GiB and 96 GiB. The per-class storage limits
+     dropped to match: `netapp-file-backup` 48, `netapp-block-standard` 96, `netapp-file-standard` 96. Use was
+     unchanged (2.25 cores, 8.5 GiB, 39 GiB), and no pod restarted.
+     ([How](quota-request-950003-prod-temporary.md#returning-the-temporary-quota).)
    - *moodle-nginx open.* Its deploy workflow has been disabled since test's window (E4), and `scheduled-rebuild.yml`
      since 2026-11-18.
 8. Retire a58ce1 (including the learningcurator leftovers) and release ad4087. a58ce1-dev's psa-moodle objects have no Helm
@@ -4064,6 +4065,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-22 | H1 becomes psaelmsync commit `071eb19` on prod's own 1.7.4 (upstream's `production` branch), with no version change; target `release-4.5.17-h1`, the same tree (`5126640f…`) as test and prod run, so nothing is built or deployed for it. The planned release of upstream `main` with H1 ported is dropped: its `d089da0` (6 Aug) holds the sync's high-water mark at a failed record, which would re-send emails every run; the mark must always advance. Upstream's later changes are dealt with properly in the new year (moodle-security-update-4.5.17.md §2, §7) | Owner |
 | 2026-12-23 | S16: prod's copy deleted from dev, 11:48 to 11:51 PT, as test's on 2026-12-06. The release was uninstalled and Crunchy removed its cluster and volumes; the kept moodledata backup volume, the two kept Secrets and the known-gaps ConfigMap were deleted by hand. Left on purpose: the GitHub deploy account, the ELM mock and its NetworkPolicy, and the maintenance message (no data). Dev's storage quota went from 24 GiB to 0. Dated in the owner's private Set C log | Owner |
 | 2026-12-23 | The php and cron images pin the redis extension (phpredis, Valkey's client) to 6.3.0, the version test and prod run (`db47fd4`): PECL's 6.4.0 fails to build, so no image could be built until it was pinned. Nothing was deployed | Owner |
+| 2026-12-23 | Prod's temporary quota (D1) returned: 7 → 4 cores, 144 → 96 GiB, memory unchanged at 32 GiB. Submitted in the Product Registry at about 16:05 PT, auto-approved and applied by 16:07 PT; prod uses 2.25 cores and 39 GiB, about 2.8 cores at its busiest; no pod restarted | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.

@@ -6,10 +6,15 @@
 > PoC's admitted requests, scaled to the prod shape; prod's current state was re-read from the cluster on 2026-11-25.
 >
 > **Approved and applied 2026-11-30** (Platform Services' condition: both stacks' actual memory within 32 GiB). Legacy
-> prod was decommissioned on 2026-12-16, so the increase is no longer needed:
-> **[return it](#returning-the-temporary-quota)** (not yet filed on 2026-12-23).
+> prod was decommissioned on 2026-12-16. **The increase was returned on 2026-12-23**
+> ([below](#returning-the-temporary-quota)).
 
 ## Returning the temporary quota
+
+**Done 2026-12-23.** Submitted in the Product Registry at about 16:05 PT. The registry marked it eligible for
+auto-approval, and it was applied by 16:07 PT. Prod's quotas now read 4 cores (long-running and time-bound), 32 GiB of
+memory and 96 GiB of storage. The per-class limits are `netapp-file-backup` 48 GiB, `netapp-block-standard` 96 and
+`netapp-file-standard` 96. Use was unchanged and no pod restarted. The record of what was done follows.
 
 **What changes: prod only, CPU 7 → 4 cores and storage 144 → 96 GiB.** Memory stays at 32 GiB. Test, dev and tools
 don't change. The platform approves decreases automatically ("any requests for quota decreases are automatically
