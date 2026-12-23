@@ -35,11 +35,12 @@ RUN test "$(openssl x509 -in /usr/local/share/ca-certificates/SwissSign_RSA_TLS_
  && update-ca-certificates
 
 # timezonedb: current time-zone data, BC on UTC-7 all year (see Containerfile.php). The build stops if it isn't.
+# redis pinned to 6.3.0: PECL's 6.4.0 fails to build (see Containerfile.php).
 ADD https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions /usr/local/bin/
 RUN chmod +x /usr/local/bin/install-php-extensions \
  && install-php-extensions \
       gd intl ldap exif mbstring opcache \
-      pdo_pgsql pgsql soap xsl zip redis timezonedb
+      pdo_pgsql pgsql soap xsl zip redis-6.3.0 timezonedb
 RUN php -m | grep -qx timezonedb \
  && php -r 'exit((new DateTime("2026-12-16 12:00", new DateTimeZone("America/Vancouver")))->format("P") === "-07:00" ? 0 : 1);' \
  || { echo "PHP's time-zone data still puts America/Vancouver at UTC-8 in winter (BC is on UTC-7 all year)" >&2; exit 1; }

@@ -96,6 +96,8 @@ RUN test "$(openssl x509 -in /usr/local/share/ca-certificates/SwissSign_RSA_TLS_
 # timezonedb (PECL) replaces PHP's built-in time-zone data. PHP 8.3.37's own copy (2026.1) still moves America/Vancouver
 # to UTC-8 in winter, so Moodle showed BC times an hour behind (found 2026-12-02 on soak night 1). The check
 # after the install stops the build if Vancouver isn't UTC-7 in December. Same in Containerfile.cron.
+# redis (phpredis, the client for Valkey) is pinned to 6.3.0, what test and prod run: PECL's 6.4.0 (out by 23 Dec 2026) fails
+# to build here ("Cannot find php_phpser_api.h"). Same pin in Containerfile.cron; lift it once a later release builds.
 ADD https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions /usr/local/bin/
 RUN chmod +x /usr/local/bin/install-php-extensions \
  && install-php-extensions \
@@ -110,7 +112,7 @@ RUN chmod +x /usr/local/bin/install-php-extensions \
       soap \
       xsl \
       zip \
-      redis \
+      redis-6.3.0 \
       timezonedb
 RUN php -m | grep -qx timezonedb \
  && php -r 'exit((new DateTime("2026-12-16 12:00", new DateTimeZone("America/Vancouver")))->format("P") === "-07:00" ? 0 : 1);' \
