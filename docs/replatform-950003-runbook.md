@@ -1,18 +1,34 @@
 # Runbook: replatform 950003 from moodle-nginx to psa-moodle
 
-> **Status: prod's window ran and committed on 2026-12-09, and its bail-out window closed on Tuesday 15 December at
-> 10:13 PT**, a day early, after that day's clean §13.5 checks (owner's decision; §11.3). Both of prod's hostnames serve
-> psa-moodle from 16:29 PT on 2026-12-09; learners saw the maintenance page for 1 h 29 min
-> ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)). The return to legacy (§14) is no longer available. Legacy
-> prod stays frozen and running until its decommission (§12). H1 became a psaelmsync commit on prod's own 1.7.4 on
-> 2026-12-22, with no upgrade (`release-4.5.17-h1`, the same tree as test and prod run; moodle-security-update-4.5.17.md
-> §2); upstream psaelmsync's later changes wait for January. Prod's copy in dev was deleted (S16) on 2026-12-23. Next,
-> with its own approval: legacy's decommission (§12). The deferred backup-pause and Valkey drills move to January's
-> rehearsal, on a fresh copy (§16, 2026-12-21).
-> **Test's window ran and committed on 2026-12-03** ([test-window-2026-12-03.md](test-window-2026-12-03.md)); its
-> bail-out window closed after Tuesday 8 December, and test's sign-off and legacy test's decommission (§12) are next.
-> Pass C for prod was done on 2026-12-07 (§0.14), and prod's window ran without the formal load test (2026-12-06) and
-> with the four remaining drills deferred (§9).
+> **Status, 2026-12-23: the replatform is done. What remains is the close-out (§12, steps 5 to 10).**
+> - **Test** moved to psa-moodle on 2026-12-03 ([test-window-2026-12-03.md](test-window-2026-12-03.md)), and **prod** on
+>   2026-12-09 at 16:29 PT, after learners saw the maintenance page for 1 h 29 min
+>   ([prod-window-2026-12-09.md](prod-window-2026-12-09.md)). Both bail-out windows are closed: test's after 8 December,
+>   prod's on 15 December at 10:13 PT, a day early (§11.3). The return to legacy (§14) is no longer available.
+> - **Legacy is decommissioned** (§12, steps 1 to 4). Its unreferenced files were archived privately, then its objects
+>   were deleted by name: dev's on 2026-12-15, test's and prod's on 2026-12-16.
+> - **Test and prod run one build:** Moodle 4.5.17 with `mod_hvp` 1.28.5 (2026-12-17) on PHP 8.3.38 (2026-12-21)
+>   ([moodle-security-update-4.5.17.md](moodle-security-update-4.5.17.md)). H1 is psaelmsync commit `071eb19` on prod's
+>   own 1.7.4 (2026-12-22), and the next build's target is `release-4.5.17-h1`.
+> - **Dev is empty.** Prod's copy was deleted on 2026-12-23 (S16). Only the ELM mock, the fence page and the deploy
+>   account remain.
+> - **Open, each with its own approval:**
+>   - return prod's temporary quota (D1; [how](quota-request-950003-prod-temporary.md#returning-the-temporary-quota));
+>   - release ad4087 and retire a58ce1;
+>   - the NetworkPolicy review;
+>   - adopt the public Routes into the chart;
+>   - archive moodle-nginx;
+>   - the recovery proof before `ops/replatform/` is deleted;
+>   - test's third Postgres instance (G3);
+>   - `README.md` and `CLAUDE.md` (all §12).
+> - **From §9, still open:** Pass B-HA (failover and evictions). The load test was waived (2026-12-06). The
+>   abandoned-return drills no longer apply, because legacy is gone.
+> - **January:** psaelmsync's upstream changes, then PostgreSQL 17 and Moodle 5.3. They are rehearsed on a fresh copy of
+>   prod together with the deferred backup-pause and Valkey drills (moodle-security-update-4.5.17.md §7; §16,
+>   2026-12-21 and 22).
+>
+> **History.** Pass C for prod was done on 2026-12-07 (§0.14). Prod's window ran without the formal load test
+> (2026-12-06) and with the four remaining drills deferred (§9).
 >
 > **DRAFT v1.6 in progress, 2026-12-01.** v1.6 answers the review of v1.5
 > ([replatform-950003-v15-review.md](replatform-950003-v15-review.md), V1501–V1508, §0.14). Every finding is changed and
@@ -1423,7 +1439,7 @@ reopened and copied, then waited 30 minutes for the database gate and stopped: "
   - serve the fence page with `Cache-Control: no-store` (a browser kept it cached at `/` into CP2);
   - find where the "Page unavailable" maintenance wording shown to non-reviewers comes from;
   - test is on Moodle `2024100711.03` and prod on `2024100711.04`, as in legacy. `.mbz` courses still move test →
-    prod; bringing test to prod's build is a separate change for test.
+    prod; bringing test to prod's build is a separate change for test. *Done 2026-12-17: both run 4.5.17.*
 
 **Test's backup repository hit 80% at its weekly peak (2026-12-19); grown to 6 GiB on 2026-12-21.**
 - **What alerted:**
@@ -1461,6 +1477,70 @@ reopened and copied, then waited 30 minutes for the database gate and stopped: "
 - **Next peak:** at last week's sizes, about 40% of the new volume.
 - **Alert cleared:** the failed dev Job was deleted after its log was saved (owner-approved, 21 December), which
   clears the platform's alert.
+
+**Legacy decommissioned (§12 steps 1 to 4): dev on 2026-12-15, test and prod on 2026-12-16 (owner's go each day).**
+- **The record:** the owner's private folder `decommission-950003-20261215/`. It holds the lists, logs, saved manifests
+  (Secret values removed), the archives and their checksums, and the scripts (`scale-legacy.sh` and `delete-legacy.sh`).
+- **Step 1 (15 Dec):**
+  - the pre-cutover dumps (test 2, prod 2) match their checksums, pass `gzip -t` and end with the dump footer;
+  - the window file copies match their checksums;
+  - both recovery packages read back 102 of 102.
+- **Step 2, the unreferenced files (O1):** legacy's `filedir` minus psa-moodle's, compared by content hash.
+  - Test has 115 files (1.56 GiB) and prod 617 (5.84 GiB). psa-moodle's `files` table references none of them.
+  - The files psa-moodle lacks (test 9, prod 3) are missing on legacy too.
+  - Archived with the top-level files, quarantine, `trashdir/` and test's `cdata_tools/` and `persistent/` folders:
+    - test: 3 batches, 129 files, 1,673,962,907 bytes;
+    - prod: 13 batches, 620 files, 6,270,153,128 bytes.
+  - Each archive matches the pod's listing, and every `filedir` member's SHA-1 equals its name.
+  - Dev's files weren't archived; they are nobody's data.
+  - **Found:** `oc exec` drops the last few MB of a stream when the remote command exits, so the first attempts were
+    truncated. The padding after each tar absorbs that, and the per-file check proves it.
+- **Step 3, scale to 0 (15 Dec, Galera last, after 0 client connections on all 5 nodes):** dev 12:10 to 12:12 PT, test
+  12:12 to 12:15, prod 12:35 to 12:37. psa-moodle's pods were unchanged.
+- **The night at 0 (checked 16 Dec, 10:10 to 10:20 PT):** test and prod passed.
+  - The pgBackRest backups and the moodledata set ran, and the integrity checks were OK.
+  - No restarts, no failed Jobs and no 5xx responses (prod 3,318 requests in 20 hours, test 353).
+  - The ELM sync ran, and prod had 0 task failures.
+- **Step 4, delete by name from the reviewed lists:** each list has phase 1 (workloads), phase 2 (configuration and
+  networking) and phase 3 (PVCs). The script refuses psa-moodle's objects, Routes to psa-moodle and mounted PVCs.
+  - dev, 15 Dec 12:17 to 12:18 PT: 19, 118 and 12 PVCs;
+  - test, 16 Dec 10:16 to 10:18: 14, 104 and 13 PVCs;
+  - prod, 16 Dec 10:18 to 10:20: 16, 90 and 11 PVCs.
+  - Each time, 0 listed objects remained, psa-moodle's pods were unchanged and the public hostnames served psa-moodle.
+- **Kept on purpose** (`<ns>-not-deleted.txt`):
+  - platform objects;
+  - the namespace-wide NetworkPolicies (step 6);
+  - people's and old CI RoleBindings, and old pull secrets, for the owner to decide on;
+  - psa-moodle's Helm history;
+  - dev's ELM mock.
+- **The fence page stays.** `maintenance-message` was taken off test's and prod's delete lists on 15 Dec. It is
+  psa-moodle's own fence page (`FENCE_SERVICE` in the GitHub environments, the `fenced` profile).
+  - The dependency check had read cluster references and the repository, not GitHub environment variables, and missed
+    it.
+  - Dev's was deleted with legacy dev, then recreated from its saved manifest the same day for the 4.5.17 rehearsal.
+- **Quota use afterwards (16 Dec):** prod used 2,253m of 7 cores, 8.5 of 32 GiB of memory and 39 of 144 GiB of storage.
+  Test used 1,602m of 4 cores, 6.1 of 32 GiB and 15 of 96 GiB.
+- **Still open:** steps 5 to 10. §12 marks each step.
+
+**After the decommission (2026-12-17 to 23).** Each change has its own record:
+- **Moodle 4.5.17 with `mod_hvp` 1.28.5, 17 Dec:** test 10:00 to 10:40 PT, prod 16:08 to 16:31 PT, each a window
+  with maintenance mode, rehearsed in dev on prod's copy
+  ([moodle-security-update-4.5.17.md](moodle-security-update-4.5.17.md)). It is one build for both, so test is on
+  prod's build again (§10).
+- **PHP 8.3.38, 21 Dec:** test at 14:54 PT, prod at 15:24 PT. It ran without maintenance mode, a day early, after the
+  dev check: a rolling restart with no database change (same record, §4).
+- **psaelmsync, 22 Dec:** H1 became commit `071eb19` on prod's own 1.7.4, with no version change and the same code
+  that runs. The release of upstream `main` was dropped, because its `d089da0` holds the sync's high-water mark at a
+  failed record (same record, §2).
+- **S16, 23 Dec:** prod's copy was deleted from dev (§16).
+- **The redis extension pinned to 6.3.0, 23 Dec (`db47fd4`):** PECL's 6.4.0 doesn't build, so no image could be built
+  until it was pinned.
+- **Health on 23 Dec (read-only):**
+  - test and prod: every pod running, with 0 restarts;
+  - prod ran 12,463 scheduled tasks in 24 hours with 0 failed; test ran 17,436 with 1 failed (a course backup:
+    `mod_pathcurator` declares backup support but ships no backup code);
+  - the 20:30 PT integrity checks passed in all three namespaces;
+  - backup repositories: prod 42% of 8 GiB, test 34% of 6 GiB.
 
 ## 1. Summary
 
@@ -3336,10 +3416,10 @@ PHP or Galera down, and backup-pause or cache faults.
 | Two soak nights (K1) | Passed | Pass C's first two 02:30 pauses: night 1 a 94 s pause (the first set), night 2 a 9 s pause (no new files), both published (§0.14) | test |
 | The soak's extras | Partly done: one alert fired on purpose and received; a pgBackRest full by hand; every scheduled task once (one expected outbound failure) | Set B step 7, 2026-12-03 (§0.14). The 48 hours of metrics are read in the console; rotation to 8 sets is with the backup-pause drills | test, rest prod |
 | **Test's window** | **Committed 2026-12-03 at 22:35Z** | [test-window-2026-12-03.md](test-window-2026-12-03.md) | n/a |
-| Abandoned-return scenarios (V504, V601–V605): legacy PHP down, Galera unreachable, a long request, ELM | **Deferred** past prod's window (owner, 2026-12-08) | Needs a return and a broken legacy at once. The return itself passed twice on real data; the required tier of abandoning is infrastructure only. Exposure: ELM reconciliation done live | prod |
-| Backup-pause edge cases (V801–V804), rotation and capacity | **Deferred** to prod's bail-out window, on prod's copy in dev (owner, 2026-12-08) | Test's real nights cover the normal path; on 2026-12-08 a real unmet gate behaved as designed (site reopened, nothing published, previous set kept, alert). Test rotates first, about 11 December | prod |
-| Valkey and session faults under traffic (V1301, V1304, V1506) | **Deferred** to prod's bail-out window, on prod's copy in dev (owner, 2026-12-08) | Sessions are in Postgres and Valkey is cache only (V1201); staleness proven locally on the exact build. Exposure: stale reads until a purge (§13.5) | prod |
-| Pass B-HA (failover, evictions) and the load test | **Deferred** past prod's window (owner, 2026-12-08; the load test waived 2026-12-06) | Platform Services' slot. A one-instance copy recovered unaided in 17 s from a replaced pod, and its S12 restore crossed the timeline switch (2026-12-07); prod runs 3 instances | prod |
+| Abandoned-return scenarios (V504, V601–V605): legacy PHP down, Galera unreachable, a long request, ELM | **No longer applies:** legacy was deleted on 2026-12-16, so there is no return to abandon (deferred past prod's window, owner, 2026-12-08) | Needs a return and a broken legacy at once. The return itself passed twice on real data; the required tier of abandoning is infrastructure only. Exposure: ELM reconciliation done live | prod |
+| Backup-pause edge cases (V801–V804), rotation and capacity | **Deferred** to January's PostgreSQL 17 and Moodle 5.3 rehearsal, on a fresh copy of prod (owner, 2026-12-21; first deferred to prod's bail-out window, 2026-12-08) | Test's real nights cover the normal path; on 2026-12-08 a real unmet gate behaved as designed (site reopened, nothing published, previous set kept, alert). Test rotates first, about 11 December | prod |
+| Valkey and session faults under traffic (V1301, V1304, V1506) | **Deferred** to January's PostgreSQL 17 and Moodle 5.3 rehearsal, on a fresh copy of prod (owner, 2026-12-21; first deferred to prod's bail-out window, 2026-12-08) | Sessions are in Postgres and Valkey is cache only (V1201); staleness proven locally on the exact build. Exposure: stale reads until a purge (§13.5) | prod |
+| Pass B-HA (failover, evictions) and the load test | **Open, with no date yet:** Pass B-HA was deferred past prod's window (owner, 2026-12-08). The load test was waived (2026-12-06) | Platform Services' slot. A one-instance copy recovered unaided in 17 s from a replaced pod, and its S12 restore crossed the timeline switch (2026-12-07); prod runs 3 instances | prod |
 
 **Set A's notes (2026-11-30 to 12-01)**, for every later window:
 - **Drain before E2.** In drill 1, cron went to 0 before the drain finished, and one scheduled task was killed; Moodle
@@ -3366,8 +3446,9 @@ PHP or Galera down, and backup-pause or cache faults.
 ## 10. Phase 3: 950003-test (production-grade)
 
 *Done 2026-12-03:* test's window committed at 22:35Z
-([test-window-2026-12-03.md](test-window-2026-12-03.md)). Its bail-out window closes after Tuesday 8 December. What
-changed from the plan below:
+([test-window-2026-12-03.md](test-window-2026-12-03.md)). Its bail-out window closed after Tuesday 8 December, legacy
+test was deleted on 2026-12-16 (§12), and test moved to prod's build with Moodle 4.5.17 on 2026-12-17. What changed
+from the plan below:
 - E7 ran at the start of test's window, and prod's E7 moved into prod's window (E7);
 - the new stack was deployed during the window's staging, not some days before, and the pre-copy was skipped: the
   window's own file copy took about 1.5 minutes.
@@ -3392,6 +3473,7 @@ changed from the plan below:
   the new stack, and site-level administration is frozen (Q20).
 - **Prove the course flow:** a course backed up from the new test must restore into legacy prod.
 - **Build alignment:** test moves to prod's build (`.04`) in its own window, only after **both** bail-out windows have closed.
+  *Done another way on 2026-12-17: test and prod each moved to the same 4.5.17 build in their own window.*
 
 **Exit gate:** sign-off from the owner and the course developers, and the bail-out window closed.
 
@@ -3401,6 +3483,8 @@ changed from the plan below:
 - **D1 temporary quota: approved and applied 2026-11-30.** Prod has 7 cores and 144 GiB of storage until decommission
   ([request](quota-request-950003-prod-temporary.md)), with three Postgres instances and no restore drill in prod (G3).
   Memory stays at 32 GiB of requests.
+  - **To return now that legacy is gone** (§12 step 7): not yet done on 2026-12-23. Prod needs about 2.8 of 4 cores at
+    its busiest. [How to return it](quota-request-950003-prod-temporary.md#returning-the-temporary-quota).
   - **Platform Services' condition:** legacy and the new stack together must actually use no more than 32 GiB of
     memory during the overlap.
   - With legacy cron at 0, legacy prod uses about 17 GiB, so the new stack has about 13 GiB. That's a pass figure in
@@ -3450,24 +3534,52 @@ changed from the plan below:
 
   The daily reverse precheck and the RB07 capacity watch ended with the window. Site-level administration is no longer
   frozen (Q20).
+- **Legacy prod was deleted on 2026-12-16** (§12; §0.14).
 
 ## 12. Phase 5: decommission (per environment, dev first, after its bail-out window and sign-off)
 
+**Status, 2026-12-23:** steps 1 to 4 are done in all three namespaces (dev on 2026-12-15, test and prod on
+2026-12-16; the record is in §0.14). Steps 5 to 10 are open, each with its own approval.
+
 1. Confirm that the pre-cutover dumps, the referenced-file copies and the recovery package are archived and readable.
+   *Done 2026-12-15.*
 2. **Archive the unreferenced files** (O1) from legacy moodledata into the private archive, with a checksum list.
-3. Scale the remaining legacy workloads to 0, Galera last, and wait an agreed number of days.
-4. Delete the legacy objects **by name from a reviewed list**, never by label or `--all`. PVCs go last.
-5. Adopt the public Routes into the chart, and remove the chart's temporary Route.
-6. Review the namespace-wide NetworkPolicies (§5.8).
+   *Done 2026-12-15: test 1.56 GiB and prod 5.84 GiB, verified file by file. Dev's weren't archived (nobody's data).*
+3. Scale the remaining legacy workloads to 0, Galera last, and wait an agreed number of days. *Done 2026-12-15; one
+   night at 0, then checks.*
+4. Delete the legacy objects **by name from a reviewed list**, never by label or `--all`. PVCs go last. *Done: dev
+   2026-12-15, test and prod 2026-12-16. Kept: the fence page (psa-moodle's own), and the objects listed in each
+   namespace's `not-deleted` list.*
+5. Adopt the public Routes into the chart, and remove the chart's temporary Route. *Open: test's and prod's temporary
+   Routes (`psa-moodle`) are still there.*
+6. Review the namespace-wide NetworkPolicies (§5.8). *Open: `allow-all-internal`, `allow-from-openshift-ingress` and
+   `deny-by-default` in test and prod.*
+   - **First:** `deploy-950003`'s version-check pod (`oc run`) carries no psa-moodle labels. It reaches Postgres only
+     through `allow-all-internal`, so label it or add a rule before that policy goes
+     (moodle-security-update-4.5.17.md §3).
 7. Return the temporary quota. Archive the moodle-nginx workflows and mark the repository read-only.
+   - *Quota open.* Prod still has 7 cores and 144 GiB, and uses about 2.3 cores and 39 GiB.
+     [How to return it](quota-request-950003-prod-temporary.md#returning-the-temporary-quota). Decreases are approved
+     automatically.
+   - *moodle-nginx open.* Its deploy workflow has been disabled since test's window (E4), and `scheduled-rebuild.yml`
+     since 2026-11-18.
 8. Retire a58ce1 (including the learningcurator leftovers) and release ad4087. a58ce1-dev's psa-moodle objects have no Helm
    release records any more, so delete them by name.
+   - *a58ce1 emptied 2026-12-08.* All four namespaces have 0 pods and 0 PVCs. Left: two Ingresses in test, and pull
+     secrets in dev and tools.
+   - *Open:* a58ce1's retirement in the Product Registry, and ad4087's release.
 9. **Before deleting `ops/replatform/` (V806),** restore a recovery set in dev using only `scripts/ops/` and the released
-   images. The backup and restore tooling stays.
-10. Update `README.md`, `CLAUDE.md` and this runbook.
+   images. The backup and restore tooling stays. *Open.*
+10. Update `README.md`, `CLAUDE.md` and this runbook. *This runbook: 2026-12-23. `README.md` and `CLAUDE.md`: open.*
+
+**Also open after the decommission:**
+- **Test's third Postgres instance (G3).** Test ran two during its parallel run so that it needed no quota request.
+  The third instance fits test's own quota (about +0.4 cores and +2 GiB). It is a deploy to test, with its own approval.
+- **The `not-deleted` lists** (people's and old CI RoleBindings, old pull secrets): the owner decides what goes.
+  They are in the private decommission folder.
 
 **Last of all, once prod's cutover has succeeded and a week has passed (owner, 2026-12-02): compress Moodle's pages in
-nginx.**
+nginx.** *Eligible since 2026-12-16; not started.*
 - **Finding:** Pass C for test found that pages are sent uncompressed on both stacks:
   - course 49's page is 1.09 MB of HTML;
   - the login page shrinks from 31 KB to 9 KB with gzip.
@@ -3942,8 +4054,13 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-09 | Prod's window: CP1, CP2 and CP3 go; **commit** at 16:29 PT; both Routes opened; the commit point's recovery set (`20261209-230651F` with `rp-set-20261209T230752Z-1`) verified off-site | Owner |
 | 2026-12-14 | **H1:** ship the psaelmsync Postgres fix inside prod's bail-out window as a recorded hotfix (S7), not by closing the window early; link the 3,029 unlinked accounts with `link-oauth2-logins.php` | Owner |
 | 2026-12-15 | **Prod's bail-out window closed at 10:13 PT**, a day early (planned: after 16 December), after that day's clean §13.5 checks; the return to legacy (§14) ends; legacy prod stays frozen until §12 | Owner |
+| 2026-12-15 | §12 steps 1 to 3: archives confirmed readable; legacy's unreferenced files archived privately (test 1.56 GiB, prod 5.84 GiB, verified); legacy dev, test and prod scaled to 0, Galera last. Legacy dev deleted by name (§0.14) | Owner |
+| 2026-12-15 | `maintenance-message` stays in test and prod as psa-moodle's own fence page (`FENCE_SERVICE`, the `fenced` profile), and is recreated in dev for the 4.5.17 rehearsal | Owner |
+| 2026-12-16 | After a clean night at 0: legacy test and prod deleted by name from the reviewed lists, PVCs last (§12 step 4; §0.14) | Owner |
+| 2026-12-17 | Moodle 4.5.17 with `mod_hvp` 1.28.5 on test (10:00 to 10:40 PT) and prod (16:08 to 16:31 PT), each a window with maintenance mode; one build for both, so test is on prod's build again (moodle-security-update-4.5.17.md) | Owner |
 | 2026-12-21 | Prod's copy in dev stays until the PHP 8.3.38 dev check on it, then S16 deletes it. The deferred backup-pause and Valkey drills move to January's PostgreSQL 17 and Moodle 5.3 rehearsal, on a fresh copy | Owner |
 | 2026-12-21 | Test's pgBackRest repository grows from 3 to 6 GiB (`326529e`) after its weekly peak reached 80%. The resize was proven in dev first (8 to 9 GiB), and test's deploy ran without maintenance mode because only the volume's size changed | Owner |
+| 2026-12-21 | PHP 8.3.38 to test (14:54 PT) and prod (15:24 PT) without maintenance mode, a day early, after the dev check: a rolling restart of php and cron with no database change (moodle-security-update-4.5.17.md §4) | Owner |
 | 2026-12-22 | H1 becomes psaelmsync commit `071eb19` on prod's own 1.7.4 (upstream's `production` branch), with no version change; target `release-4.5.17-h1`, the same tree (`5126640f…`) as test and prod run, so nothing is built or deployed for it. The planned release of upstream `main` with H1 ported is dropped: its `d089da0` (6 Aug) holds the sync's high-water mark at a failed record, which would re-send emails every run; the mark must always advance. Upstream's later changes are dealt with properly in the new year (moodle-security-update-4.5.17.md §2, §7) | Owner |
 | 2026-12-23 | S16: prod's copy deleted from dev, 11:48 to 11:51 PT, as test's on 2026-12-06. The release was uninstalled and Crunchy removed its cluster and volumes; the kept moodledata backup volume, the two kept Secrets and the known-gaps ConfigMap were deleted by hand. Left on purpose: the GitHub deploy account, the ELM mock and its NetworkPolicy, and the maintenance message (no data). Dev's storage quota went from 24 GiB to 0. Dated in the owner's private Set C log | Owner |
 | 2026-12-23 | The php and cron images pin the redis extension (phpredis, Valkey's client) to 6.3.0, the version test and prod run (`db47fd4`): PECL's 6.4.0 fails to build, so no image could be built until it was pinned. Nothing was deployed | Owner |

@@ -4,6 +4,47 @@
 > The text actually sent is below; the form's box takes at most 1,000 characters. It supports decision D1 in
 > [replatform-950003-runbook.md](replatform-950003-runbook.md). The new stack's figures are planning numbers from the a58ce1
 > PoC's admitted requests, scaled to the prod shape; prod's current state was re-read from the cluster on 2026-11-25.
+>
+> **Approved and applied 2026-11-30** (Platform Services' condition: both stacks' actual memory within 32 GiB). Legacy
+> prod was decommissioned on 2026-12-16, so the increase is no longer needed:
+> **[return it](#returning-the-temporary-quota)** (not yet filed on 2026-12-23).
+
+## Returning the temporary quota
+
+**What changes: prod only, CPU 7 → 4 cores and storage 144 → 96 GiB.** Memory stays at 32 GiB. Test, dev and tools
+don't change. The platform approves decreases automatically ("any requests for quota decreases are automatically
+approved": Platform Services' guide, *Request a quota adjustment for an OpenShift project set*).
+
+**Why it's safe (read-only, 2026-12-23):**
+
+| | Now | At its busiest | After the return |
+|---|---:|---:|---:|
+| CPU requests | 2.25 cores | about 2.8 cores | 4 cores |
+| Memory requests | 8.5 GiB | about 11 GiB | 32 GiB (no change) |
+| Storage | 39 GiB in 6 PVCs | 39 GiB (window dumps go inside the database volume) | 96 GiB |
+
+- **At its busiest** means a deploy's surge pods (one php at 200m and one web at 50m; cron and Valkey are recreated,
+  not surged), the upgrade Job (200m, 1 GiB), the integrity check and a pgBackRest backup Job (50m each).
+- **Storage by class:** `netapp-file-backup` 18 GiB (the 8 GiB repository and the 10 GiB moodledata backup),
+  `netapp-block-standard` 15 GiB (three 5 GiB database volumes), and `netapp-file-standard` 6 GiB (moodledata).
+- **A quota change restarts nothing.** It limits only pods created afterwards. Re-check the peak before January's
+  PostgreSQL 17 upgrade, which runs its own Job.
+
+**Steps:**
+1. Re-read prod's use (read-only). CPU requests should be well under 4 and storage under 96 GiB:
+   `oc -n 950003-prod get resourcequota compute-long-running-quota storage-quota`
+2. Open the [Platform Product Registry](https://registry.developer.gov.bc.ca/), sign in with your IDIR, and open the
+   950003 product.
+3. In **Quotas**, for **Production**, set **CPU 4** and **Storage 96**. Leave memory at 32 and leave the other three
+   namespaces alone.
+4. If the form asks for a reason, paste this (274 characters):
+   ```
+   Returning the temporary increase approved on 30 Nov 2026 for our Moodle replatform's parallel run (requested 25 Nov). The legacy stack in 950003-prod was decommissioned on 16 Dec 2026, and prod now requests about 2.3 cores and 39 GiB, within the original 4 cores and 96 GiB.
+   ```
+5. Submit. The decrease is approved automatically, and the platform's automation updates the namespace's quotas.
+6. Check it landed (read-only). `requests.cpu` should be `4` and `requests.storage` `96Gi`:
+   `oc -n 950003-prod get resourcequota compute-long-running-quota compute-time-bound-quota storage-quota -o custom-columns=NAME:.metadata.name,HARD:.spec.hard`
+7. Record the date in the replatform runbook (§12 step 7 and the decision log, §16).
 
 ## What to enter in the Product Registry (950003 → Quotas)
 
