@@ -328,7 +328,7 @@ maintenance mode (owner).
   to prod as it gets.
 - Run the whole window there, then **the rollback** (old digests plus `pg_restore`), then the upgrade again.
 - This proves the rollback and times every step.
-- Afterwards, S16: delete prod's copy in dev.
+- Afterwards, S16: delete prod's copy in dev. Done on 23 December.
 - Dev has no fence page since legacy dev's deletion. Its rehearsal fences with the chart's Route only, or with a
   fence page restored for the rehearsal.
 
@@ -355,7 +355,7 @@ Dev stays on 4.5.17 in web maintenance for the owner's browser checks.
 | Fri 18 Dec | Buffer. Nothing ran: S16 and the dump removal moved to Monday |
 | Mon 21 Dec | The window dumps removed from test's and prod's database pods, 13:40 PT. Test's backup repository grown to 6 GiB after its weekly peak reached 80% (replatform runbook, 21 December). PHP 8.3.38 built, checked in dev on prod's copy, then live in test (14:54) and prod (15:24), a day ahead of plan (§4). Done |
 | Tue 22 Dec | psaelmsync: the planned release of upstream `main` was dropped after its review (§2). Instead, H1 became commit `071eb19` on 1.7.4 (upstream's `production` branch), with target `release-4.5.17-h1`, proven to be the code test and prod already run. No window. Done |
-| Wed 23 Dec | S16 (delete prod's copy in dev) on its own go; its recorded condition, the PHP 8.3.38 dev check, is met. The owner is away from 24 December to about 4 January, checking in now and then |
+| Wed 23 Dec | S16: prod's copy deleted from dev, 11:48 to 11:51 PT (replatform runbook, 23 December). The redis extension pinned to 6.3.0 (`db47fd4`), since PECL's 6.4.0 doesn't build. Done. The owner is away from 24 December to about 4 January, checking in now and then |
 
 ## 7. January: Moodle 5.3 needs PostgreSQL 17
 
