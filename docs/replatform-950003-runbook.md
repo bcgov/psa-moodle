@@ -13,8 +13,9 @@
 > - **Dev is empty.** Prod's copy was deleted on 2026-12-23 (S16). Only the ELM mock, the fence page and the deploy
 >   account remain.
 > - **Prod's temporary quota is returned** (D1, 2026-12-23): 4 cores, 32 GiB and 96 GiB again (§12 step 7).
+> - **ad4087 (Gold) is released** by the owner. **a58ce1 is kept for now** for experiments expected shortly (owner,
+>   2026-12-23), so its retirement waits (§12 step 8).
 > - **Open, each with its own approval:**
->   - release ad4087 and retire a58ce1;
 >   - the NetworkPolicy review;
 >   - adopt the public Routes into the chart;
 >   - archive moodle-nginx;
@@ -3566,9 +3567,10 @@ from the plan below:
      since 2026-11-18.
 8. Retire a58ce1 (including the learningcurator leftovers) and release ad4087. a58ce1-dev's psa-moodle objects have no Helm
    release records any more, so delete them by name.
-   - *a58ce1 emptied 2026-12-08.* All four namespaces have 0 pods and 0 PVCs. Left: two Ingresses in test, and pull
-     secrets in dev and tools.
-   - *Open:* a58ce1's retirement in the Product Registry, and ad4087's release.
+   - *ad4087: released by the owner* (recorded 2026-12-23). psa-moodle never ran there.
+   - *a58ce1: kept for now* (owner, 2026-12-23), for experiments expected shortly. Its psa-moodle PoC was deleted on
+     2026-12-08, so all four namespaces have 0 pods and 0 PVCs; left are two Ingresses in test, and pull secrets in dev
+     and tools. It is retired in the Product Registry once it's no longer needed.
 9. **Before deleting `ops/replatform/` (V806),** restore a recovery set in dev using only `scripts/ops/` and the released
    images. The backup and restore tooling stays. *Open.*
 10. Update `README.md`, `CLAUDE.md` and this runbook. *This runbook: 2026-12-23. `README.md` and `CLAUDE.md`: open.*
@@ -4066,6 +4068,7 @@ If the new site cannot resume and the return cannot complete:
 | 2026-12-23 | S16: prod's copy deleted from dev, 11:48 to 11:51 PT, as test's on 2026-12-06. The release was uninstalled and Crunchy removed its cluster and volumes; the kept moodledata backup volume, the two kept Secrets and the known-gaps ConfigMap were deleted by hand. Left on purpose: the GitHub deploy account, the ELM mock and its NetworkPolicy, and the maintenance message (no data). Dev's storage quota went from 24 GiB to 0. Dated in the owner's private Set C log | Owner |
 | 2026-12-23 | The php and cron images pin the redis extension (phpredis, Valkey's client) to 6.3.0, the version test and prod run (`db47fd4`): PECL's 6.4.0 fails to build, so no image could be built until it was pinned. Nothing was deployed | Owner |
 | 2026-12-23 | Prod's temporary quota (D1) returned: 7 → 4 cores, 144 → 96 GiB, memory unchanged at 32 GiB. Submitted in the Product Registry at about 16:05 PT, auto-approved and applied by 16:07 PT; prod uses 2.25 cores and 39 GiB, about 2.8 cores at its busiest; no pod restarted | Owner |
+| 2026-12-23 | ad4087 (Gold) released by the owner (psa-moodle never ran there). a58ce1 kept for now for experiments expected shortly; its retirement waits (§12 step 8) | Owner |
 
 **Phase 0 findings (2026-11-18):** see [replatform-950003-phase0-findings.md](replatform-950003-phase0-findings.md).
 The facts that change the plan are folded into §5 and §6.
