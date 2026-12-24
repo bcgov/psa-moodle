@@ -8,7 +8,7 @@
 # =============================================================================
 # Stage 1 — source builder: clones Moodle, layers plugins + theme + config.
 # =============================================================================
-FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS src
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS src
 
 ARG MOODLE_BRANCH=MOODLE_405_STABLE
 ARG HVP_BRANCH=master
